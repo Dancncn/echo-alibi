@@ -1,0 +1,114 @@
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from conftest import RATE, make_speech
+from echo_alibi.audio import TARGET_DBFS, rms_dbfs
+from echo_alibi.training import augment, feed, pools, trial
+from echo_alibi.training.augment import CODECS, Scene, codec
+from echo_alibi.training.threads import single_threaded
+
+
+def click(delay: int, size: int = 800) -> np.ndarray:
+    response = np.zeros(size, np.float32)
+    response[delay] = 1.0
+    return response
+
+
+@pytest.fixture
+def scene():
+    noise = np.random.default_rng(0).normal(0, 0.05, 5 * RATE).astype(np.float32)
+    return Scene(*(np.stack([click(delay)] * 2) for delay in (0, 5, 9)), [noise], [lambda wave: wave])
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_scene_keeps_length_and_level_and_is_repeatable(scene, play):
+    speech = make_speech(silence=0)
+    for seed in range(12):
+        wave = scene(speech, np.random.default_rng(seed), play)
+        assert wave.size == speech.size and wave.dtype == np.float32 and np.isfinite(wave).all()
+        assert rms_dbfs(wave) == pytest.approx(TARGET_DBFS, abs=0.5)
+        assert np.array_equal(wave, scene(speech, np.random.default_rng(seed), play))
+
+
+def test_only_played_speech_goes_through_a_loudspeaker(scene, monkeypatch):
+    used = []
+    monkeypatch.setattr(augment, "distort", lambda wave, rng: used.append(1) or wave)
+    for seed in range(10):
+        scene(make_speech(silence=0), np.random.default_rng(seed), play=False)
+    assert not used
+    scene(make_speech(silence=0), np.random.default_rng(0), play=True)
+    assert used
+
+
+def test_far_recordings_get_no_extra_reflections(scene, monkeypatch):
+    monkeypatch.setattr(Scene, "_cabin", lambda *_: pytest.fail("远场录音不应再叠加车内反射"))
+    scene(make_speech(silence=0), np.random.default_rng(0), play=False, far=True)
+
+
+@pytest.mark.parametrize("name", CODECS)
+def test_codec_keeps_speech_aligned(name):
+    speech = make_speech(silence=0.2)
+    decoded = codec(speech, name, 48_000)
+    assert decoded.size == speech.size
+    assert np.corrcoef(speech, decoded)[0, 1] > 0.95
+
+
+def test_scores_come_back_in_the_original_order():
+    clips = [np.full(size, index, np.float32) for index, size in enumerate((40_000, 8_000, 90_000, 24_000, 24_050))]
+    sizes = []
+
+    def run(batch):
+        sizes.append(batch.shape[1])
+        return batch[:, :1]
+
+    assert trial.by_length(clips, run)[:, 0].tolist() == [0, 1, 2, 3, 4]
+    assert min(sizes) == RATE and max(sizes) == 4 * RATE  # 太短的循环补到 1 秒，太长的只取前 4 秒
+
+
+def test_summary_counts_a_hit_when_either_risk_is_high():
+    table = pd.DataFrame({"case": "甲", "condition": "文件", "synthetic": [0, 0, 1, 1], "played": [0, 1, 0, 1],
+                          "rejected": ["", "", "", "没有人声"], "synthetic_risk": [0.0, 0.0, 2.0, 9.0],
+                          "played_risk": [0.0, 3.0, 0.0, 9.0]})
+    row = trial.summarise(table, {"synthetic_risk": 1.0, "played_risk": 1.0}).iloc[0]
+    assert row["真人开口，误拦"] == "0%（0/1）" and row["合成直接送入，拦下"] == "100%（1/1）"
+    assert row["真人录音经音箱，拦下"] == "100%（1/1）" and row["合成经音箱，拦下"] == ""  # 被拒收的不计数
+
+
+def test_groups_balance_synthesis_tools_and_devices():
+    rows = pd.DataFrame({"system": ["a"] * 9 + ["b"], "device": "", "source": "甲"})
+    assert sorted(len(group) for group in feed._groups(rows)) == [1, 9]
+
+
+def test_pool_reads_each_clip_back(tmp_path):
+    clips = [np.arange(5, dtype=np.int16), np.arange(100, 103, dtype=np.int16)]
+    (tmp_path / "x.i16").write_bytes(b"".join(clip.tobytes() for clip in clips))
+    pd.DataFrame({"file": "x", "start": [0, 5], "size": [5, 3]}).to_parquet(tmp_path / "x.parquet")
+    pool = pools.Pool(tmp_path)
+    assert all(np.allclose(pool.wave(row) * 32767, clip) for row, clip in enumerate(clips))
+
+
+def test_feed_reports_a_failed_worker_instead_of_hanging():
+    recipe = feed.Recipe(split="没有这个切分")
+    with pytest.raises(Exception):
+        next(feed.batches(recipe, range(99), workers=1, ahead=1))
+
+
+def test_thread_limit_only_applies_inside(monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "7")
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    with single_threaded():
+        assert os.environ["OMP_NUM_THREADS"] == os.environ["MKL_NUM_THREADS"] == "1"
+    assert os.environ["OMP_NUM_THREADS"] == "7" and "MKL_NUM_THREADS" not in os.environ
+
+
+def test_head_gives_two_scores_for_any_length():
+    torch = pytest.importorskip("torch")
+    from echo_alibi.training.network import WIDTH, Head, risk
+
+    head = Head().eval()
+    for frames in (49, 199):
+        assert head(torch.randn(3, frames, WIDTH)).shape == (3, 2)
+    assert risk(torch.tensor([[2.0, 0.5]])).item() == 1.5
