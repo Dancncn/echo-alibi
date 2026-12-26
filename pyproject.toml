@@ -7,6 +7,9 @@ name = "echo-alibi"
 version = "0.1.0"
 description = "声纹 + 防伪比对台：同一句口令在读文件和扬声器重录两种条件下，模型还能不能认出合成语音"
 requires-python = ">=3.11,<3.13"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 # torch / torchaudio 要从 PyTorch 的 CUDA 源安装，见 README
 dependencies = [
   "torch==2.11.0",

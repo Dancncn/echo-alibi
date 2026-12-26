@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .config import DATA, PHRASE, PHRASES
+from .config import DATA, OUTPUTS, PHRASE, PHRASES
 from .store import ENROLL, GROUPS, OWNER, REFERENCE, TRIAL, Store
 
 
@@ -40,6 +40,21 @@ def bench(_args) -> None:
 
     table = run()
     print(table.to_string(index=False, float_format=lambda value: f"{value:.1%}"))
+
+
+def cabin(args) -> None:
+    from .cabin import run
+
+    own, public = run(Store(args.data), args.snr)
+    print(own.to_string(index=False) if len(own) else "没有本人样本，只测了公开数据")
+    print()
+    print(public.to_string(index=False, float_format=lambda value: f"{value:.1%}"))
+
+
+def attacks(args) -> None:
+    from .attacks import run
+
+    run(OUTPUTS / "attacks", args.remasc)
 
 
 def devices(_args) -> None:
@@ -140,6 +155,10 @@ def main(argv: list[str] | None = None) -> None:
     command("fetch", fetch, "下载模型").add_argument("--cloning", action="store_true", help="同时下载 GPT-SoVITS 权重")
     command("verify", verify, "用 CFAD 公开分数核对本机推理")
     command("bench", bench, "用 CFAD 测播放链路每种变化的影响，不需要自己的录音")
+    command("cabin", cabin, "测车内噪声、麦克风阵列和降噪对防伪的影响").add_argument(
+        "--snr", type=float, default=10.0, help="单个麦克风上语音频段的信噪比，单位 dB")
+    command("attacks", attacks, "用公开的真实录音测回放攻击和音箱重录后的合成语音").add_argument(
+        "--remasc", type=Path, help="改测车内场景：从 IEEE DataPort 下载的 remasc.zip 的路径")
     command("devices", devices, "列出麦克风和扬声器")
 
     groups = ["enroll", "ref", *GROUPS]

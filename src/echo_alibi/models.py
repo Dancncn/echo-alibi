@@ -61,7 +61,12 @@ CLONING: tuple[ModelFile, ...] = tuple(
     for name in ("s1v3.ckpt", "v2Pro/s2Gv2ProPlus.pth", "sv/pretrained_eres2netv2w24s4ep4.ckpt")
 )
 
-GROUPS = {"detection": DETECTION, "reference": REFERENCE, "cloning": CLONING}
+# 车内实验用的降噪模型
+CABIN: tuple[ModelFile, ...] = tuple(
+    ModelFile("metricgan", "speechbrain/metricgan-plus-voicebank", "a196ce26b3bdace6fa1d819017584bdbcce462a8",
+              name, f"cabin/metricgan/{name}")
+    for name in ("hyperparams.yaml", "enhance_model.ckpt")
+)
 
 
 def file_sha256(path: Path) -> str:
