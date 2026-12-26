@@ -1,0 +1,15 @@
+# 声音属于生物特征数据：录音、实验数据和结果都不进版本库
+/data*/
+/outputs/
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.aac
+*.ogg
+
+/models/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.gradio/

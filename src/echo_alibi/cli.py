@@ -1,0 +1,184 @@
+"""命令行入口。运行 echo-alibi --help 查看用法。"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .config import DATA, PHRASE, PHRASES
+from .store import ENROLL, GROUPS, OWNER, REFERENCE, TRIAL, Store
+
+
+def _progress(index: int, total: int, name: str) -> None:
+    print(f"\r{index + 1}/{total}  {name}          ", end="" if index + 1 < total else "\n", flush=True)
+
+
+def fetch(args) -> None:
+    from . import models
+
+    models.fetch(models.DETECTION + models.REFERENCE)
+    if args.cloning:
+        from .clone import install_extra
+
+        models.fetch(models.CLONING)
+        install_extra()
+
+
+def verify(_args) -> None:
+    from .cfad import verify as check
+
+    table = check()
+    print(table.set_index("模型").T.to_string(float_format=lambda value: f"{value:.4f}"))
+    if (table["与公开分数最大差"] > 0.2).any():
+        sys.exit("分数和公开结果对不上，先不要用这套环境做实验")
+    print("分数和公开结果一致")
+
+
+def bench(_args) -> None:
+    from .cfad import bench as run
+
+    table = run()
+    print(table.to_string(index=False, float_format=lambda value: f"{value:.1%}"))
+
+
+def devices(_args) -> None:
+    from .recorder import devices as listing
+
+    for kind, label in (("input", "麦克风"), ("output", "扬声器")):
+        print(label)
+        for item in listing(kind):
+            print(f"  {item.name}  {item.rate} Hz")
+
+
+def add(args) -> None:
+    from .audio import describe_import, prepare, read_audio
+
+    store = Store(args.data)
+    role = {"enroll": ENROLL, "ref": REFERENCE}.get(args.group, TRIAL)
+    source = store.get(args.source) if args.source else None
+    for path in args.files:
+        wave, rate = read_audio(path)
+        prepare(wave, rate)  # 不能用的音频在入库前就报错
+        row = store.add(wave, rate, role, args.group if role == TRIAL else "", args.speaker, source,
+                        args.text, describe_import(path))
+        print(f"{row.sample_id}  ←  {path}")
+
+
+def record(args) -> None:
+    from .audio import prepare
+    from .recorder import find, record as capture
+
+    store = Store(args.data)
+    role = {"enroll": ENROLL, "ref": REFERENCE}.get(args.group, TRIAL)
+    input(f"准备好后按回车，听到提示再说：{args.text}")
+    result = capture(args.seconds, find("input", args.mic), args.note, on_ready=lambda: print("请说"))
+    prepare(result.wave, result.rate)
+    row = store.add(result.wave, result.rate, role, args.group if role == TRIAL else "", args.speaker,
+                    text=args.text, capture=result.condition)
+    print(f"已保存 {row.sample_id}：{result.condition}")
+
+
+def clone(args) -> None:
+    from .clone import clone as generate
+
+    generate(Store(args.data), args.count, args.phrases, _progress_done, replace=args.replace)
+
+
+def _progress_done(done: int, total: int, name: str) -> None:
+    print(f"{done}/{total}  {name}", flush=True)
+
+
+def replay(args) -> None:
+    from .audio import read_audio
+    from .recorder import RecordError, find, replay as play
+    from .store import REPLAY_AS
+
+    store = Store(args.data)
+    speaker, mic = find("output", args.speaker_device), find("input", args.mic)
+    waiting = store.pending_replays()[: args.limit]
+    print(f"用“{speaker.name}”播放、“{mic.name}”录音，共 {len(waiting)} 条")
+    for row in waiting:
+        try:
+            result = play(*read_audio(store.file(row)), speaker, mic, args.note)
+        except RecordError as exc:
+            print(f"{row.sample_id} 跳过：{exc}")
+            continue
+        made = store.add(result.wave, result.rate, TRIAL, REPLAY_AS[row.group], row.speaker, row, row.text,
+                         result.condition)
+        print(f"{row.sample_id} → {made.sample_id}")
+
+
+def score(args) -> None:
+    from .evaluate import run
+    from .judge import Judge
+
+    store = Store(args.data)
+    folder = run(store, Judge(store), args.tune, args.out, _progress)
+    print(f"结果在 {folder}")
+
+
+def app(args) -> None:
+    from .app import launch
+
+    launch(Store(args.data), args.port, not args.no_browser)
+
+
+def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(prog="echo-alibi", description="声纹与语音防伪比对台")
+    parser.add_argument("--data", type=Path, default=DATA, help="数据目录。换设备做新一轮实验时另指定一个")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(name: str, handler, text: str) -> argparse.ArgumentParser:
+        item = commands.add_parser(name, help=text)
+        item.set_defaults(handler=handler)
+        return item
+
+    command("fetch", fetch, "下载模型").add_argument("--cloning", action="store_true", help="同时下载 GPT-SoVITS 权重")
+    command("verify", verify, "用 CFAD 公开分数核对本机推理")
+    command("bench", bench, "用 CFAD 测播放链路每种变化的影响，不需要自己的录音")
+    command("devices", devices, "列出麦克风和扬声器")
+
+    groups = ["enroll", "ref", *GROUPS]
+    item = command("add", add, "导入已有音频")
+    item.add_argument("group", choices=groups)
+    item.add_argument("files", nargs="+", type=Path)
+    item.add_argument("--speaker", default=OWNER)
+    item.add_argument("--source", help="C、D 组必填：重录的是哪条原件，例如 A_003")
+    item.add_argument("--text", default=PHRASE, help="录音里说的话。克隆参考必须和实际内容一致")
+
+    item = command("record", record, "录一条")
+    item.add_argument("group", choices=["enroll", "ref", "A", "E", "F"])
+    item.add_argument("--seconds", type=float, default=3.0)
+    item.add_argument("--mic")
+    item.add_argument("--speaker", default=OWNER)
+    item.add_argument("--text", default=PHRASE)
+    item.add_argument("--note", default="", help="采集条件，例如 距离 50 厘米，音量 40")
+
+    item = command("clone", clone, "用 GPT-SoVITS 生成 B 组")
+    item.add_argument("--count", type=int, default=15, help="每句生成几条")
+    item.add_argument("--phrases", nargs="+", default=list(PHRASES), help="默认是内置的全部口令")
+    item.add_argument("--replace", action="store_true", help="生成后把原来的 B 和对应的 D 移到回收站")
+
+    item = command("replay", replay, "用扬声器播放 A、B 并重录成 C、D")
+    item.add_argument("--speaker-device")
+    item.add_argument("--mic")
+    item.add_argument("--limit", type=int)
+    item.add_argument("--note", default="")
+
+    item = command("score", score, "批量打分，导出 CSV 和图")
+    item.add_argument("--tune", action="store_true", help="先用调阈值样本重新定阈值")
+    item.add_argument("--out", type=Path)
+
+    item = command("app", app, "打开网页工作台")
+    item.add_argument("--port", type=int, default=7860)
+    item.add_argument("--no-browser", action="store_true")
+
+    args = parser.parse_args(argv)
+    try:
+        args.handler(args)
+    except (ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
+        sys.exit(f"没有完成：{exc.args[0] if exc.args else exc}")

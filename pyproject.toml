@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "echo-alibi"
+version = "0.1.0"
+description = "声纹 + 防伪比对台：同一句口令在读文件和扬声器重录两种条件下，模型还能不能认出合成语音"
+requires-python = ">=3.11,<3.13"
+# torch / torchaudio 要从 PyTorch 的 CUDA 源安装，见 README
+dependencies = [
+  "torch==2.11.0",
+  "torchaudio==2.11.0",
+  "speechbrain==1.1.2",
+  "onnxruntime-gpu==1.23.2",  # 更新的版本要求 CUDA 13，本机驱动只到 12.9
+  "gradio==6.34.0",
+  "huggingface_hub==2.8.0",
+  "sounddevice==0.5.6",
+  "soundfile==0.14.0",
+  "av==18.1.1",
+  "soxr==1.2.0",
+  "scipy==1.17.1",
+  "numpy==2.4.6",
+  "pandas==3.1.2",
+  "matplotlib==3.11.2",
+  "pyarrow==27.0.0",
+  "pyyaml==6.0.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0"]
+
+[project.scripts]
+echo-alibi = "echo_alibi.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
