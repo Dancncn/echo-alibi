@@ -1,4 +1,7 @@
+import hashlib
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 import pandas as pd
@@ -6,7 +9,7 @@ import pytest
 
 from conftest import RATE, make_speech
 from echo_alibi.audio import TARGET_DBFS, rms_dbfs
-from echo_alibi.training import augment, feed, pools, trial
+from echo_alibi.training import augment, download, feed, pools, trial
 from echo_alibi.training.augment import CODECS, Scene, codec
 from echo_alibi.training.threads import single_threaded
 
@@ -123,3 +126,54 @@ def test_head_gives_two_scores_for_any_length():
     for frames in (49, 199):
         assert head(torch.randn(3, frames, WIDTH)).shape == (3, 2)
     assert risk(torch.tensor([[2.0, 0.5]])).item() == 1.5
+
+
+@pytest.fixture
+def unreliable(monkeypatch):
+    """本机临时网站，每次最多给 4 字节。broken 为真时，第 8 字节以后的请求都会中途断开。"""
+    body, state = bytes(range(20)), {"broken": True, "starts": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            first, last = (int(value) for value in self.headers["Range"].removeprefix("bytes=").split("-"))
+            part = body[first:last + 1]
+            state["starts"].append(first)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {first}-{first + len(part) - 1}/{len(body)}")
+            self.send_header("Content-Length", str(len(part)))
+            self.end_headers()
+            self.wfile.write(part[:1] if state["broken"] and first >= 8 else part)
+
+        def log_message(self, *_args):
+            pass
+
+    monkeypatch.setattr(download, "CHUNK", 4)
+    monkeypatch.setattr(download, "WORKERS", 1)
+    monkeypatch.setattr(download.time, "sleep", lambda _: None)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/data.zip", body, state
+    server.shutdown()
+    server.server_close()
+
+
+def test_broken_download_leaves_no_finished_file_and_resumes(unreliable, tmp_path):
+    url, body, state = unreliable
+    path, md5 = tmp_path / "data.zip", hashlib.md5(body).hexdigest()
+    with pytest.raises(RuntimeError, match="代理"):
+        download.fetch(path, url, len(body), md5, log=lambda _: None)
+    assert [file.name for file in tmp_path.iterdir()] == ["data.zip.part"]
+    state.update(broken=False, starts=[])
+    download.fetch(path, url, len(body), md5, log=lambda _: None)
+    assert path.read_bytes() == body and [file.name for file in tmp_path.iterdir()] == ["data.zip"]
+    assert state["starts"] == [0, 8, 12, 16]  # 先问大小，再从断开的地方接着下
+
+
+def test_wrong_size_or_content_is_reported(unreliable, tmp_path):
+    url, body, state = unreliable
+    state["broken"] = False
+    with pytest.raises(RuntimeError, match="大小不对"):
+        download.fetch(tmp_path / "data.zip", url, len(body) + 1, "", log=lambda _: None)
+    with pytest.raises(RuntimeError, match="内容不对"):
+        download.fetch(tmp_path / "data.zip", url, len(body), "0" * 32, log=lambda _: None)
+    assert not list(tmp_path.iterdir())

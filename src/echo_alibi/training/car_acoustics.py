@@ -22,10 +22,16 @@ import soxr
 
 from ..config import MODELS, SAMPLE_RATE
 from .car_speech import NOISE, _flac
+from .download import fetch, fetch_members
 
 RESPONSES = MODELS / "train" / "car_responses.npz"
 CAVEMOVE = MODELS / "_download" / "cavemove" / "cavemove_dataset"
+CAVEMOVE_URL, CAVEMOVE_FILES = "https://zenodo.org/api/records/17404917/files/cavemove_dataset.zip/content", 268
 MCVAMPIRE = MODELS / "_download" / "mcvampire" / "In-Car_McVAMPIRE_V1.0.zip"
+MCVAMPIRE_SOURCE = ("https://zenodo.org/api/records/12806684/files/In-Car_McVAMPIRE_V1.0.zip/content",
+                    256172199, "187b2d91cb8a3b0ea0ae397a3de8afe0")
+SPEEDS = (0, 50, 70, 90, 110)  # CAVEMOVE 只取这几档车速的噪声
+_STATE = re.compile(r"cavemove_dataset/([\w-]+)/(\w+)/noise/s(\d+)_(w\d)(?:_ver1)?\.wav")
 VAN = "Mercedes_V-class"
 TEST_CARS = {VAN, "Smart_forfour"}
 PER_CAR = 200
@@ -33,6 +39,16 @@ LEAD, LONGEST = int(0.002 * SAMPLE_RATE), int(0.3 * SAMPLE_RATE)
 NOISE_S = 15
 VAN_MICS = [0, 2, 4, 6, 8, 10, 12, 13]  # FLAC 最多 8 声道，成对的麦克风只留一支
 FIELDS = ["car", "kind", "mic", "seat", "window"]
+
+
+def _used(names: list[str]) -> list[str]:
+    """CAVEMOVE 里用得到的文件：全部响应，加上每个“车型、车速、车窗”状态一段噪声，两种麦克风摆法轮流取。"""
+    states: dict[tuple, list[str]] = {}
+    for name in sorted(names):
+        if (found := _STATE.fullmatch(name)) and int(found[3]) in SPEEDS:
+            states.setdefault((found[1], int(found[3]), found[4]), []).append(name)
+    noise = [options[turn % len(options)] for turn, (_, options) in enumerate(sorted(states.items()))]
+    return [name for name in names if re.search(r"IRs/[^/]+\.wav$", name)] + noise
 
 
 def _split(car: str) -> str:
@@ -102,9 +118,14 @@ def _driving() -> list[tuple]:
 
 
 def build(log=print) -> None:
-    """生成 car_responses.npz，并把行车噪声加进 car_noise.parquet。已有就直接复用。"""
-    if not CAVEMOVE.is_dir() or not MCVAMPIRE.is_file():
-        raise RuntimeError(f"缺少车内响应数据，请按本文件开头的链接下载，放到 {CAVEMOVE.parent} 和 {MCVAMPIRE}")
+    """生成 car_responses.npz，并把行车噪声加进 car_noise.parquet。已有就直接复用。首次下载约 1 GB。"""
+    noise = pd.read_parquet(NOISE)
+    driven = noise["session"].str.contains("kmh").any()
+    if RESPONSES.is_file() and driven:
+        return log("车内响应和行车噪声已经准备好了")
+    fetch(MCVAMPIRE, *MCVAMPIRE_SOURCE, log)
+    if len([*CAVEMOVE.glob("*/*/*IRs/*.wav"), *CAVEMOVE.glob("*/*/noise/*.wav")]) < CAVEMOVE_FILES:
+        fetch_members(CAVEMOVE_URL, _used, CAVEMOVE.parent, log)
     if not RESPONSES.is_file():
         rows = _thin(_cavemove() + _mcvampire())
         length = max(len(row[-1]) for row in rows)
@@ -112,8 +133,7 @@ def build(log=print) -> None:
         np.savez_compressed(RESPONSES, responses=np.stack([np.pad(row[-1], (0, length - len(row[-1]))) for row in rows]),
                             split=np.array([_split(row[0]) for row in rows]), **fields)
         log(f"车内响应 {len(rows)} 条")
-    noise = pd.read_parquet(NOISE)
-    if not noise["session"].str.contains("kmh").any():
+    if not driven:
         extra = pd.DataFrame(_driving(), columns=noise.columns)
         pd.concat([noise, extra], ignore_index=True).to_parquet(NOISE, index=False)
         log(f"行车噪声加了 {len(extra)} 段")

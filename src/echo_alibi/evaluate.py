@@ -17,7 +17,7 @@ from .audio import MIN_VOICED_S, TARGET_DBFS, TRIM_MARGIN_S
 from .config import OUTPUTS
 from .judge import PRIMARY, Judge, Thresholds
 from .metrics import eer, separation
-from .scorers import ANTI_SPOOF, GATES, REPLAY
+from .scorers import ANTI_SPOOF, GATES, REPLAY, trained_limits
 from .store import SHOW, SYNTHETIC, TRIAL, TUNE, Store
 
 MIN_TO_TUNE = 8
@@ -104,7 +104,9 @@ def tune(scores: pd.DataFrame, current: Thresholds) -> tuple[Thresholds, list[st
     else:
         notes.append(f"声纹阈值未改：调阈值样本有本人 {len(owner)} 条、其他人 {len(others)} 条，各需 {MIN_TO_TUNE} 条")
     counts = {group: len(_pick(scores, group, f"risk_{PRIMARY}")) for group in "AB"}
-    if min(counts.values()) >= MIN_TO_TUNE:
+    if PRIMARY in trained_limits("risk"):
+        notes.append("防伪阈值未改：它是用上千条公开的真人语音定的，几条本机录音不足以调整")
+    elif min(counts.values()) >= MIN_TO_TUNE:
         limits = {name: round(eer(_pick(scores, "A", f"risk_{name}"), _pick(scores, "B", f"risk_{name}"))[1], 4)
                   for name in ANTI_SPOOF}
         result = replace(result, risk=result.risk | limits,

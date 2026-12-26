@@ -19,19 +19,19 @@ import soundfile as sf
 from scipy.signal import butter, sosfilt
 
 from ..config import MODELS, SAMPLE_RATE
+from .download import fetch
 
 SPEECH, NOISE = MODELS / "train" / "car_speech.parquet", MODELS / "train" / "car_noise.parquet"
-ARCHIVES = MODELS / "_download" / "aishell5"
-PARTS = ("Dev", "Eval1", "Eval2")
+ARCHIVES, VAD = MODELS / "_download" / "aishell5", MODELS / "_download" / "silero-vad" / "silero_vad.onnx"
+PARTS = {"Dev": (1916430826, "1a32d30bf0dad32b2cba7a19737fbe2c"), "Eval1": (1727013906, "61102b73009cf642dd39843166af6899"),
+         "Eval2": (1885457834, "0e13f08269a730c3ac143d9ede728f2a")}  # 大小和 MD5。官方没有公布 MD5，取自完整解过一遍的文件
 DEV_TEST = {"P0247", "P0248"}  # Dev 只有固定搭档的 3 对人，留一对测试；Eval1 全部训练，Eval2 全部测试
-VAD = MODELS / "_download" / "silero-vad" / "silero_vad.onnx"
-SOURCES = {ARCHIVES / f"{part}.tar.gz": f"https://openslr.trmal.net/resources/159/{part}.tar.gz" for part in PARTS}
-SOURCES[VAD] = "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx"
+VAD_SOURCE = ("https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx",
+              2327524, "302cb198a7bb0400c62b73db2942737f")
 DOORS = ("DX01C01", "DX02C01", "DX03C01", "DX04C01")  # 个别场次还有 DX05、DX06，官方没有说明，不用
 PAD_S = 0.3  # 句子前后留一点底噪，用来估信噪比；这段时间里也不能有人说话
 MIN_S, MAX_S, PER_SPEAKER = 1.0, 6.0, 60  # MAX_S 含前后留白
-NOISE_MIN_S, NOISE_MAX_S, TEST_SHARE = 4.0, 15.0, 0.4
-_FRAME = 512  # VAD 每次看 32 毫秒
+NOISE_MIN_S, NOISE_MAX_S, _FRAME = 4.0, 15.0, 512  # VAD 每次看 512 个采样，32 毫秒
 _VOICE = butter(4, [300, 3400], btype="bandpass", fs=SAMPLE_RATE, output="sos")
 _TIER = re.compile(r'name = "(.*?)"(.*?)(?=item \[\d+\]:|\Z)', re.S)
 _INTERVAL = re.compile(r'xmin = (\S+)\s+xmax = (\S+)\s+text = "((?:[^"]|"")*)"')
@@ -130,12 +130,12 @@ def _read(part: str, vad, rng) -> tuple[list[dict], list[tuple]]:
 
 
 def build(log=print) -> None:
-    """生成两个 parquet，已有的直接复用。"""
+    """生成两个 parquet，已有的直接复用。首次下载约 5.5 GB。"""
     if SPEECH.is_file() and NOISE.is_file():
         return log("车内语音和噪声已经准备好了")
-    for path, url in SOURCES.items():
-        if not path.is_file():
-            raise RuntimeError(f"缺少 {path.name}，请从 {url} 下载（不用登录），放到 {path}")
+    fetch(VAD, *VAD_SOURCE, log)
+    for part, expected in PARTS.items():
+        fetch(ARCHIVES / f"{part}.tar.gz", f"https://openslr.trmal.net/resources/159/{part}.tar.gz", *expected, log)
     (options := onnxruntime.SessionOptions()).intra_op_num_threads = 1
     vad, rng = onnxruntime.InferenceSession(str(VAD), options, providers=["CPUExecutionProvider"]), np.random.default_rng(0)
     SPEECH.parent.mkdir(parents=True, exist_ok=True)

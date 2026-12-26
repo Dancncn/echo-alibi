@@ -76,7 +76,8 @@ def test_wilson_interval():
     assert low == pytest.approx(0.929, abs=0.002) and high == 1.0
 
 
-def test_tuning_uses_only_its_own_samples_and_then_excludes_them():
+def test_tuning_uses_only_its_own_samples_and_then_excludes_them(monkeypatch):
+    monkeypatch.setattr(evaluate, "trained_limits", lambda _kind: {})
     tune_rows = table(TUNE, A=[(0.9, 1.0)] * 8, B=[(0.7, 9.0)] * 8, F=[(0.1, 1.0)] * 8)
     show_rows = table(SHOW, A=[(0.9, 99.0)] * 8, B=[(0.7, -99.0)] * 8)
     both = pd.concat([tune_rows, show_rows], ignore_index=True)
@@ -85,6 +86,12 @@ def test_tuning_uses_only_its_own_samples_and_then_excludes_them():
     assert limits.risk[PRIMARY] == pytest.approx(5.0) and limits.speaker == pytest.approx(0.5)
     assert set(evaluate.counted(both, limits)["split"]) == {SHOW}
     assert len(evaluate.counted(both, Thresholds())) == len(both)
+
+
+def test_a_few_recordings_do_not_move_the_trained_thresholds(monkeypatch):
+    monkeypatch.setattr(evaluate, "trained_limits", lambda _kind: {PRIMARY: 1.0})
+    limits, notes = evaluate.tune(table(TUNE, A=[(0.9, 1.0)] * 8, B=[(0.7, 9.0)] * 8, F=[(0.1, 1.0)] * 8), Thresholds())
+    assert limits.risk == Thresholds().risk and limits.speaker == pytest.approx(0.5) and "防伪阈值未改" in notes[0]
 
 
 def test_too_few_samples_leave_thresholds_alone():

@@ -27,7 +27,7 @@ from ..config import MODELS, SAMPLE_RATE
 from ..judge import Thresholds
 from ..scorers import REPLAY, AntiSpoof, Robust
 from ..store import Store
-from .pools import TRAIN, decode, echofake
+from .pools import TRAIN, decode, echofake, echofake_speakers
 from .threads import single_threaded
 
 TRIAL = MODELS / "public" / "trial.parquet"
@@ -162,11 +162,12 @@ def _jobs(store: Store, each: int, log) -> Iterator[Job]:
             played = item.kind not in REAL
             yield Job("ASVspoof 2017", item.item_id, 0, int(played), _clean(item.data, WHOLE_S),
                       DIRECT[:1] if played else DIRECT[:1] + SPOKEN_IN_CAR[:1])
-    seen: dict[tuple[int, int], int] = {}
+    taken: dict[tuple[int, int], int] = {}
+    known = echofake_speakers()  # 开放集里八成以上的人在训练部分也出现过，只取没见过的
     for row in echofake("open_set_eval"):
         kind = row["synthetic"], row["played"]
-        if zlib.crc32(row["item_id"].encode()) % 12 == 0 and seen.get(kind, 0) < each:
-            seen[kind] = seen.get(kind, 0) + 1
+        if row["speaker"] not in known and zlib.crc32(row["item_id"].encode()) % 2 == 0 and taken.get(kind, 0) < each:
+            taken[kind] = taken.get(kind, 0) + 1
             yield Job("EchoFake 开放集", row["item_id"], *kind, _clean(row["data"], WHOLE_S), DIRECT[:1])
     for item in wild(log):
         if not item.enrol:

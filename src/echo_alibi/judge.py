@@ -40,7 +40,7 @@ class Thresholds:
         "robust": 0.0, REPLAY: 0.0, "spectra-aasist": 1.06, "xlsr-sls": 14.1, "aasist": 3.7} | trained_limits("risk"))
     block: dict[str, float] = field(default_factory=lambda: {"robust": 3.0, REPLAY: 3.0} | trained_limits("block"))
     speaker_origin: str = "模型默认值，未校准"
-    risk_origin: str = "初始值，未校准"
+    risk_origin: str = field(default_factory=lambda: "用公开的真人语音定的，未校准" if trained_limits("risk") else "初始值，未校准")
 
     @property
     def tuned(self) -> bool:

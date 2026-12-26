@@ -76,6 +76,12 @@ def echofake(split: str) -> Iterator[dict]:
                        "split": "val" if split == "dev" else "train", "data": row["path"]["bytes"]}
 
 
+def echofake_speakers() -> set[str]:
+    """训练和验证部分出现过的说话人。"""
+    files = [file for split in ("train", "dev") for file in ECHOFAKE.glob(f"{split}-*.parquet")]
+    return set(pd.concat([pd.read_parquet(file, columns=["source_speaker_id"]) for file in files])["source_speaker_id"].dropna())
+
+
 def _rows(name: str) -> Iterator[dict]:
     if name == "echofake":
         yield from echofake("train")
