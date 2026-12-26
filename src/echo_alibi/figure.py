@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .judge import PRIMARY, Thresholds
-from .scorers import ANTI_SPOOF, NAMES
+from .scorers import ANTI_SPOOF, GATES, NAMES
 from .store import GROUPS, SYNTHETIC
 
 REAL, FAKE, INK, MUTED = "#2F6B9A", "#D9722E", "#222222", "#8A8A8A"
@@ -133,6 +133,6 @@ def _cases(axis, cases: dict[str, pd.Series | None], limits: Thresholds) -> None
         lines = [
             f"{case['sample_id']}（{GROUPS[case['group']]}，{case['text']}）",
             f"声纹相似度 {case['similarity']:.2f}，阈值 {limits.speaker:.2f}",
-            f"{NAMES[PRIMARY]} 风险 {case[f'risk_{PRIMARY}']:.1f}，阈值 {limits.risk[PRIMARY]:.1f}",
+            "\n".join(f"{NAMES[name]} 风险 {float(case[f'risk_{name}']):.1f}，阈值 {limits.risk[name]:.1f}" for name in GATES),
         ]
         axis.text(0.03, top - 0.12, "\n".join(lines), va="top", linespacing=1.6, transform=axis.transAxes)

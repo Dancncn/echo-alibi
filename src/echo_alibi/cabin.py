@@ -23,7 +23,7 @@ from .config import MODELS, SAMPLE_RATE
 from .judge import Judge
 from .metrics import Rate, separation
 from .models import CABIN, fetch
-from .scorers import ANTI_SPOOF, NAMES, AntiSpoof
+from .scorers import ANTI_SPOOF, NAMES, load_detectors
 from .store import Store
 
 NOISE_URL = "https://zenodo.org/records/1227121/files/TCAR_16k.zip?download=1"
@@ -152,7 +152,7 @@ def run(store: Store, snr_db: float = SNR_DB, log=print) -> tuple[pd.DataFrame, 
     """返回 (本人样本, 公开数据) 两张表。没有本人样本时第一张为空。"""
     cabin = Cabin(load_noise(), {"wiener": wiener, "neural": NeuralDenoiser()}, snr_db)
     judge = Judge(store)
-    limits, detectors = judge.limits, {name: AntiSpoof(name) for name in ANTI_SPOOF}
+    limits, detectors = judge.limits, {name: model for name, model in load_detectors().items() if name in ANTI_SPOOF}
     owner = judge.owner_voiceprint()
     mine = [(row.group, prepare(*read_audio(store.file(row))).wave)
             for group in "AB" for row in store.samples(group=group)] if owner is not None else []

@@ -54,7 +54,24 @@ def cabin(args) -> None:
 def attacks(args) -> None:
     from .attacks import run
 
-    run(OUTPUTS / "attacks", Store(args.data), args.remasc)
+    run(OUTPUTS / "attacks", args.remasc)
+
+
+def train(args) -> None:
+    from .training import calibrate, car_acoustics, car_speech, pools, spoof_speech
+    from .training.train import Plan, train as run
+
+    for prepare in (car_speech.build, car_acoustics.build, spoof_speech.build, pools.fetch_echofake):
+        prepare(log=print)
+    pools.build()
+    if not args.prepare:
+        calibrate.install(run(Plan(name=args.name, steps=args.steps)) / f"step{args.steps}.pt")
+
+
+def trial(args) -> None:
+    from .training.trial import run
+
+    print(run(Store(args.data), OUTPUTS / "trial").to_string(index=False))
 
 
 def devices(_args) -> None:
@@ -157,8 +174,13 @@ def main(argv: list[str] | None = None) -> None:
     command("bench", bench, "用 CFAD 测播放链路每种变化的影响，不需要自己的录音")
     command("cabin", cabin, "测车内噪声、麦克风阵列和降噪对防伪的影响").add_argument(
         "--snr", type=float, default=10.0, help="单个麦克风上语音频段的信噪比，单位 dB")
-    command("attacks", attacks, "用公开的真实录音和实测音箱检验拦截方案，不出声").add_argument(
+    command("attacks", attacks, "用公开的真实录音，从头走完声纹和防伪两关，不出声").add_argument(
         "--remasc", help="只测车内场景：ReMASC 的下载链接（加引号），或 remasc.zip 的路径")
+    item = command("train", train, "用公开数据微调防伪模型，再定阈值并装进工作台")
+    item.add_argument("--prepare", action="store_true", help="只准备数据，不训练")
+    item.add_argument("--steps", type=int, default=9000)
+    item.add_argument("--name", default="robust", help="这一轮的名字，结果存在 models/train/runs 下")
+    command("trial", trial, "在没参与训练的语音上，比较改造前后的防伪效果")
     command("devices", devices, "列出麦克风和扬声器")
 
     groups = ["enroll", "ref", *GROUPS]

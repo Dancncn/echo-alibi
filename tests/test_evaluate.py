@@ -8,19 +8,20 @@ from conftest import RATE, FakeDetector, FakeEncoder, make_speech
 from echo_alibi import dashboard, evaluate
 from echo_alibi.dashboard import NO, PENDING, UNCLEAR, YES, Rate, answer, scenes
 from echo_alibi.judge import PRIMARY, Judge, Thresholds
-from echo_alibi.scorers import ANTI_SPOOF
+from echo_alibi.scorers import ANTI_SPOOF, GATES, REPLAY
 from echo_alibi.store import ENROLL, SHOW, TRIAL, TUNE
 
-LIMITS = Thresholds(speaker=0.5, risk=dict.fromkeys(ANTI_SPOOF, 0.0) | {PRIMARY: 10.0})
+LIMITS = Thresholds(speaker=0.5, risk=dict.fromkeys(ANTI_SPOOF, 0.0) | {PRIMARY: 10.0, REPLAY: 10.0})
 
 
 def table(split=SHOW, **groups):
-    """groups 形如 B=[(相似度, 风险), ...]。"""
+    """groups 形如 B=[(相似度, 合成风险), ...]，可以再加第三个数：回放风险。"""
     rows = [{"sample_id": f"{group}_{index:03d}", "group": group, "split": split, "stage": "raw", "similarity": s,
-             **{f"risk_{name}": r if name == PRIMARY else -r for name in ANTI_SPOOF}, "decision": ""}
-            for group, values in groups.items() for index, (s, r) in enumerate(values)]
+             **{f"risk_{name}": r if name == PRIMARY else -r for name in ANTI_SPOOF},
+             f"risk_{REPLAY}": played[0] if played else -99.0, "decision": ""}
+            for group, values in groups.items() for index, (s, r, *played) in enumerate(values)]
     return pd.DataFrame(rows, columns=["sample_id", "group", "split", "stage", "similarity", "decision",
-                                       *(f"risk_{name}" for name in ANTI_SPOOF)])
+                                       *(f"risk_{name}" for name in (*ANTI_SPOOF, REPLAY))])
 
 
 CAUGHT, MISSED, REAL, BLAMED = (0.8, 15.0), (0.8, 5.0), (0.8, 1.0), (0.8, 15.0)
@@ -42,9 +43,19 @@ def test_dashboard_answer(groups, state, words):
 
 
 def test_clones_that_fail_the_voiceprint_do_not_count_as_blocked():
-    use = scenes(table(D=[(0.1, 15.0)] * 40 + [MISSED] * 5, E=[REAL] * 40), LIMITS)[2]
+    use = scenes(table(D=[(0.1, 15.0)] * 40 + [MISSED] * 5, E=[REAL] * 40), LIMITS)[1]
     assert (use.fooled, use.blocked, use.passed) == (Rate(5, 45), Rate(0, 5), Rate(5, 45))
-    assert use.state == PENDING and "骗过声纹的克隆只有 5 条" in use.missing[0]
+    assert use.state == PENDING and "骗过声纹的攻击只有 5 条" in use.missing[0]
+
+
+def test_replay_risk_counts_except_when_both_sides_were_played(monkeypatch):
+    monkeypatch.setattr(dashboard, "_SCENES", [
+        (name, about, fake, real, gates if name == "重录对照" else (PRIMARY, REPLAY))
+        for name, about, fake, real, gates in dashboard._SCENES])
+    replayed, live = (0.8, 1.0, 15.0), (0.8, 1.0, -15.0)
+    _file, use, stolen, control = scenes(table(C=[replayed] * 20, D=[(0.8, 15.0, 15.0)] * 20, E=[live] * 20), LIMITS)
+    assert use.blocked == stolen.blocked == Rate(20, 20) and use.hurt == stolen.hurt == Rate(0, 20)
+    assert control.hurt == Rate(0, 20)  # C 也经过音箱，不能算误伤；这里只比较能否认出合成
 
 
 def test_phrases_are_counted_separately():
@@ -92,7 +103,7 @@ def test_batch_writes_reviewable_outputs_even_with_missing_groups(store, tmp_pat
     for seed in range(6):
         for group in "AB":
             store.add(make_speech(seed=seed), RATE, TRIAL, group)
-    judge = Judge(store, FakeEncoder(), {PRIMARY: FakeDetector(3.0), "aasist": FakeDetector(1.0)})
+    judge = Judge(store, FakeEncoder(), dict.fromkeys(GATES, FakeDetector(3.0)) | {"aasist": FakeDetector(1.0)})
     folder = evaluate.run(store, judge, out=tmp_path / "out")
     assert {path.name for path in folder.iterdir()} == {"scores.csv", "summary.csv", "phrases.csv", "run.json", "figure.png",
                                                        "figure.svg"}
@@ -106,7 +117,7 @@ def test_batch_writes_reviewable_outputs_even_with_missing_groups(store, tmp_pat
 
 
 def test_dashboard_renders_from_empty_to_populated(store):
-    judge = Judge(store, FakeEncoder(), {PRIMARY: FakeDetector(15.0), "aasist": FakeDetector(1.0)})
+    judge = Judge(store, FakeEncoder(), dict.fromkeys(GATES, FakeDetector(15.0)) | {"aasist": FakeDetector(1.0)})
     assert "还不能判断" in dashboard.render(store, judge)
     store.add(make_speech(), RATE, ENROLL)
     store.add(make_speech(seed=1), RATE, TRIAL, "B")

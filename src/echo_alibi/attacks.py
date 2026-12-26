@@ -1,9 +1,10 @@
-"""用公开的真实录音和实测设备检验拦截方案。全程不出声。
+"""用公开的真实录音，从头走完声纹和防伪两关。全程不出声，这些录音都没有参与训练。
 
-own        本人的真声和克隆，经过 ReplayDF 实测的真实音箱和麦克风
-rerecorded 别人的真人和合成语音，用真实音箱重录（ReplayDF）
-replay     偷录真人说话再播放，走完声纹和防伪两关（ASVspoof 2017 V2）
-car        车内麦克风阵列录的真人、真人回放和合成回放（ReMASC，要登录 IEEE DataPort 取得下载链接）
+replay  偷录真人说话再播放（ASVspoof 2017 V2）
+wild    同一批人的真人说话、录音回放和克隆，在四种真实环境里录的（J-SpAW）
+car     车内麦克风阵列录的真人、真人回放和合成回放（ReMASC，要登录 IEEE DataPort 取得下载链接）
+
+各防伪模型在音箱、车内噪声和降噪下的对比，见 training/trial.py。
 """
 
 from __future__ import annotations
@@ -28,22 +29,21 @@ import soundfile as sf
 import soxr
 from scipy.signal import butter, sosfilt
 
-from .audio import TARGET_DBFS, BadAudio, prepare, read_audio, set_level, to_16k
-from .cfad import COMMAND_S
-from .channel import Chain, play_through
+from .audio import BadAudio, prepare, to_16k
+from .channel import Chain
 from .config import MODELS, SAMPLE_RATE
-from .judge import PRIMARY, Judge, Thresholds
+from .evaluate import excess
+from .judge import Thresholds
 from .metrics import Rate, separation
-from .scorers import ANTI_SPOOF, NAMES, AntiSpoof, SpeakerEncoder, voiceprint
-from .store import Store
+from .scorers import ANTI_SPOOF, GATES, NAMES, SpeakerEncoder, load_detectors, voiceprint
 
 PUBLIC = MODELS / "public"
 LIVE, PARKED, DRIVING = "真人说话", "真人说话，停车", "真人说话，行驶"
 REPLAYED, CAR_AUDIO, PORTABLE = "真人录音回放", "真人录音回放，车载音响", "真人录音回放，便携设备"
 TTS_REPLAYED = "合成语音回放"
+CLONED, SYNTHESISED = "克隆语音，VALL-E X", "合成语音，FastSpeech2"
 REAL_AGAIN, FAKE_AGAIN = "真人，音箱重录", "合成，音箱重录"
-OWN_REAL, OWN_CLONE = "本人真声，经实测音箱", "本人克隆，经实测音箱"
-REAL = frozenset({LIVE, PARKED, DRIVING, REAL_AGAIN, OWN_REAL})
+REAL = frozenset({LIVE, PARKED, DRIVING})
 
 _AGENT = {"User-Agent": "echo-alibi (https://github.com/Dancncn/echo-alibi)"}
 _DATASHARE = "https://datashare.ed.ac.uk/server/api/core/bitstreams/{}/content"
@@ -52,6 +52,7 @@ _ASVSPOOF = {
     "protocol_V2.zip": ("dbf267c4-517e-4193-9cdf-c8eadc82ec78", "303fb350845383350770e5b1a1fcb8d4"),
 }
 _REPLAYDF = ("mueller91/ReplayDF", "7e9b4124410455ec7837d69ded6fc8e8eda95292")
+_JSPAW = "https://tmpuc.box.com/shared/static/1dv4top244qp1s705jte7uat921bht1n.zip"
 _CAR_HIGHPASS = butter(2, 100, btype="highpass", fs=SAMPLE_RATE, output="sos")
 CAR_CACHE = PUBLIC / "remasc_car.parquet"
 ENROLL_CLIPS = 5
@@ -93,6 +94,15 @@ def _part(url: str, start: int, end: int) -> tuple[bytes, int]:
     return data, int(total)
 
 
+def _resolve(url: str) -> str:
+    """有些链接会先跳转。只跳一次，之后直接读最终地址。"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=_AGENT | {"Range": "bytes=0-1"}), timeout=120) as reply:
+            return reply.geturl()
+    except OSError as exc:
+        raise RuntimeError(f"链接打不开。可能已经过期，请重新复制一次，或检查网络：{exc}") from exc
+
+
 class _RemoteFile(io.RawIOBase):
     """让 zipfile 读取网上 zip 的目录。"""
 
@@ -120,7 +130,7 @@ class Archive:
     """本地或网上的 zip。网上的只读目录和用到的文件，不下载整包。"""
 
     def __init__(self, source: str | Path) -> None:
-        self.url = str(source) if str(source).startswith(("http://", "https://")) else ""
+        self.url = _resolve(str(source)) if str(source).startswith(("http://", "https://")) else ""
         self.zip = zipfile.ZipFile(_RemoteFile(self.url) if self.url else source)
         self.wavs = {Path(name).stem: name for name in self.zip.namelist() if name.lower().endswith(".wav")}
 
@@ -163,6 +173,44 @@ def replay() -> list[Item]:
                           phrase if genuine else f"{environment}/{playback}/{recorder}",
                           archive.read(archive.wavs[Path(name).stem]), enrol))
     return items
+
+
+def wild(log=print) -> list[Item]:
+    """J-SpAW 的分层抽样，约 1300 条，不下载整包。40 人，各用 5 条安静环境的真声注册。
+
+    真人：每人在 3 种麦克风 × 4 种环境里各 1 条。回放：数据里只有 22 人有，各 12 条，覆盖 4 种音箱 × 2 种麦克风。
+    """
+    cache = PUBLIC / "jspaw.parquet"
+    if cache.is_file():
+        return _load_items(cache)
+    log("读取 J-SpAW 目录并抽样")
+    archive, rng, pools = Archive(_JSPAW), np.random.default_rng(0), {}
+    for stem in sorted(archive.wavs):
+        part, code = archive.wavs[stem].split("/")[-2], stem.split("_")
+        if part == "ASV" and code[4] >= "BA" and code[4] < "BT" and code[2] == "E1":  # 这些句子没有用在回放和合成里
+            cell = "enrol", ""
+        elif part == "ASV" and code[4] <= "AY":
+            cell = LIVE, f"{code[2]}/{code[3]}"
+        elif part == "PA":
+            cell = REPLAYED, f"{code[4]}/{code[7]}"
+        elif part == "LA":
+            cell = (CLONED if code[3] == "L1" else SYNTHESISED), ""
+        else:
+            continue
+        pools.setdefault(code[0], {}).setdefault(cell, []).append(stem)
+    sizes, picks = {"enrol": ENROLL_CLIPS, LIVE: 1, REPLAYED: 1, CLONED: 5, SYNTHESISED: 3}, []
+    for index, (speaker, pool) in enumerate(sorted(pools.items())):
+        for (kind, detail), stems in sorted(pool.items()):
+            extra = kind == REPLAYED and (sorted(key for key in pool if key[0] == REPLAYED).index((kind, detail)) + index) % 2
+            for stem in rng.choice(stems, min(len(stems), sizes[kind] + int(extra)), replace=False):
+                picks.append((str(stem), LIVE if kind == "enrol" else kind, speaker, detail, kind == "enrol"))
+
+    def load(pick: tuple[str, str, str, str, bool]) -> Item:
+        stem, kind, speaker, detail, enrol = pick
+        return Item(stem, kind, speaker, detail, archive.read(archive.wavs[stem]), enrol)
+
+    with ThreadPoolExecutor(8) as pool:
+        return _save_items(cache, list(pool.map(load, picks)))
 
 
 def _hub_files() -> list[str]:
@@ -315,8 +363,8 @@ def _remasc_rows(archive: Archive) -> list[list[str]]:
 
 # ---- 打分和汇总 ----
 
-def score(items: list[Item], detectors: dict, encoder=None, seconds: float | None = None, log=print) -> pd.DataFrame:
-    """逐条打分，被拒收的也留下记录。有注册录音的说话人会算声纹。seconds 用来截成口令长度。"""
+def score(items: list[Item], detectors: dict, encoder, log=print) -> pd.DataFrame:
+    """逐条打分，被拒收的也留下记录。有注册录音的说话人会算声纹。"""
     rows, vectors = [], {}
     for index, item in enumerate(items):
         row = {"item_id": item.item_id, "kind": item.kind, "speaker": item.speaker, "detail": item.detail,
@@ -326,12 +374,9 @@ def score(items: list[Item], detectors: dict, encoder=None, seconds: float | Non
         except BadAudio as exc:
             rows.append(row | {"rejected": str(exc)})
             continue
-        if seconds is not None:
-            wave = set_level(wave[: int(seconds * SAMPLE_RATE)], TARGET_DBFS)
-        if encoder:
-            vectors[index] = encoder.embed(wave)
+        vectors[index] = encoder.embed(wave)
         if not item.enrol:
-            row |= _risks(wave, detectors)
+            row |= {f"risk_{name}": model.risk(wave) for name, model in detectors.items()}
         rows.append(row)
         if (index + 1) % 500 == 0:
             log(f"已打分 {index + 1}/{len(items)}")
@@ -344,33 +389,6 @@ def score(items: list[Item], detectors: dict, encoder=None, seconds: float | Non
     return table[~table["enrol"]].drop(columns="enrol").reset_index(drop=True)
 
 
-def _risks(wave: np.ndarray, detectors: dict) -> dict[str, float]:
-    return {f"risk_{name}": model.risk(wave) for name, model in detectors.items()}
-
-
-def own_voice(store: Store, detectors: dict, encoder, chains: list[Chain], log=print) -> pd.DataFrame:
-    """让本人的每条真声和克隆都经过每一组实测设备，再走完两关。"""
-    owner, rows = Judge(store, encoder, detectors).owner_voiceprint(), []
-    samples = store.samples(group="A") + store.samples(group="B")
-    if owner is None or not samples:
-        return pd.DataFrame()
-    for number, sample in enumerate(samples):
-        wave = prepare(*read_audio(store.file(sample))).wave
-        for chain in chains:
-            row = {"item_id": sample.sample_id, "kind": OWN_REAL if sample.group == "A" else OWN_CLONE,
-                   "speaker": sample.speaker, "detail": chain.name, "rejected": "", "similarity": np.nan}
-            try:
-                heard = prepare(play_through(chain, wave, zlib.crc32(f"{sample.sample_id}/{chain.name}".encode())),
-                                SAMPLE_RATE).wave
-            except BadAudio as exc:
-                rows.append(row | {"rejected": str(exc)})
-                continue
-            rows.append(row | {"similarity": float(encoder.embed(heard) @ owner)} | _risks(heard, detectors))
-        if (number + 1) % 10 == 0:
-            log(f"本人录音 {number + 1}/{len(samples)}")
-    return pd.DataFrame(rows)
-
-
 def summarise(table: pd.DataFrame, limits: Thresholds) -> tuple[pd.DataFrame, pd.DataFrame]:
     """返回 (每类语音的通过情况, 各模型能否把真人和攻击分开)。拒收的单独计数，不进分母。"""
     kinds = sorted(dict.fromkeys(table["kind"]), key=lambda kind: kind not in REAL)
@@ -378,7 +396,7 @@ def summarise(table: pd.DataFrame, limits: Thresholds) -> tuple[pd.DataFrame, pd
     for kind in kinds:
         everything = table[table["kind"] == kind]
         part = everything[everything["rejected"] == ""]
-        flagged = part[f"risk_{PRIMARY}"] >= limits.risk[PRIMARY]
+        flagged = excess(part, limits) >= 0
         like = part["similarity"] >= limits.speaker
         known = part["similarity"].notna().any()
         gates.append({
@@ -389,7 +407,7 @@ def summarise(table: pd.DataFrame, limits: Thresholds) -> tuple[pd.DataFrame, pd
         })
     tested = table[table["rejected"] == ""]
     for kind in (kind for kind in kinds if kind not in REAL):
-        for name in ANTI_SPOOF:
+        for name in dict.fromkeys((*GATES, *ANTI_SPOOF)):
             real = tested.loc[tested["kind"].isin(REAL), f"risk_{name}"]
             attack = tested.loc[tested["kind"] == kind, f"risk_{name}"]
             if min(len(real), len(attack)) == 0:
@@ -401,18 +419,9 @@ def summarise(table: pd.DataFrame, limits: Thresholds) -> tuple[pd.DataFrame, pd
     return pd.DataFrame(gates), pd.DataFrame(apart)
 
 
-def by_device(table: pd.DataFrame, limits: Thresholds) -> str:
-    """不同设备之间差别多大。同一条录音在各设备上的结果不独立，所以按设备看分布。"""
-    part = table[(table["kind"] == OWN_CLONE) & (table["rejected"] == "")]
-    share = (part[f"risk_{PRIMARY}"] >= limits.risk[PRIMARY]).groupby(part["detail"]).mean()
-    low, middle, high = np.percentile(share, [10, 50, 90])
-    return (f"{len(share)} 组设备各自拦下克隆的比例：中位 {middle:.0%}，较差的一成不超过 {low:.0%}，"
-            f"较好的一成至少 {high:.0%}；达到 90% 的有 {int((share >= 0.9).sum())} 组")
-
-
-def run(out: Path, store: Store, remasc: str | None = None, log=print) -> None:
+def run(out: Path, remasc: str | None = None, log=print) -> None:
     """依次跑各项测试，打印汇总，并把逐条分数写进 out。给了 remasc 就只跑车内测试。"""
-    detectors, encoder, limits = {name: AntiSpoof(name) for name in ANTI_SPOOF}, SpeakerEncoder(), Thresholds()
+    detectors, encoder, limits = load_detectors(), SpeakerEncoder(), Thresholds()
     out.mkdir(parents=True, exist_ok=True)
 
     def report(name: str, title: str, table: pd.DataFrame) -> None:
@@ -428,11 +437,5 @@ def run(out: Path, store: Store, remasc: str | None = None, log=print) -> None:
         report("car", "车内麦克风阵列（ReMASC）", score(_load_items(CAR_CACHE), detectors, encoder, log=log))
     if remasc:
         return
-    own = own_voice(store, detectors, encoder, measured_chains(log), log)
-    if len(own):
-        report("own", "本人的真声和克隆，经过实测音箱和麦克风", own)
-        log(by_device(own, limits))
-    again = rerecorded(log=log)
-    report("rerecorded", "别人的合成语音，用真实音箱重录，整句（ReplayDF）", score(again, detectors, log=log))
-    report("rerecorded_short", f"同上，截到 {COMMAND_S} 秒", score(again, detectors, seconds=COMMAND_S, log=log))
     report("replay", "偷录真人说话再播放（ASVspoof 2017 V2）", score(replay(), detectors, encoder, log=log))
+    report("wild", "同一批人的真人、回放和克隆，真实环境（J-SpAW）", score(wild(log), detectors, encoder, log=log))

@@ -2,48 +2,63 @@ import numpy as np
 import pytest
 
 from conftest import RATE, FakeDetector, FakeEncoder, make_speech
-from echo_alibi.judge import CONFIRM, OK, PASS, PRIMARY, UNSURE, Judge, Thresholds, decide
-from echo_alibi.scorers import ModelMissing
+from echo_alibi import judge as judging
+from echo_alibi.judge import BLOCK, CONFIRM, OK, PASS, PRIMARY, UNSURE, Judge, Thresholds, decide
+from echo_alibi.scorers import GATES, REPLAY, ModelMissing
 from echo_alibi.store import ENROLL, TRIAL
 
-LIMITS = Thresholds(speaker=0.5, risk={PRIMARY: 10.0, "aasist": 0.0})
+LIMITS = Thresholds(speaker=0.5, risk=dict.fromkeys(GATES, 10.0) | {"aasist": 0.0}, block=dict.fromkeys(GATES, 20.0))
 
 
 def judge(store, enrolled=True, encoder=None, **detectors):
     if enrolled:
         store.add(make_speech(), RATE, ENROLL)
-    values = {PRIMARY: FakeDetector(1.0), "aasist": FakeDetector(99.0)} | {
-        name.replace("_", "-"): item for name, item in detectors.items()}
+    values = dict.fromkeys(GATES, FakeDetector(-99.0)) | {"aasist": FakeDetector(99.0)} | {
+        PRIMARY if name == "primary" else name: item for name, item in detectors.items()}
     return Judge(store, encoder or FakeEncoder(), values)
 
 
 @pytest.mark.parametrize("similarity, risk, expected, word", [
     (0.8, 1.0, PASS, "通过"),
     (0.8, 10.0, CONFIRM, "合成"),
+    (0.8, 20.0, BLOCK, "合成"),
     (0.2, 1.0, CONFIRM, "声纹"),
     (None, 1.0, UNSURE, "声纹"),
     (0.8, None, UNSURE, "防伪"),
 ])
 def test_decision_table(similarity, risk, expected, word):
-    decision, reason = decide(similarity, {PRIMARY: risk, "aasist": 99.0}, LIMITS)
+    decision, reason = decide(similarity, dict.fromkeys(GATES, 1.0) | {PRIMARY: risk, "aasist": 99.0}, LIMITS)
     assert decision == expected and word in reason
+
+
+@pytest.mark.parametrize("synthetic, played, expected, words", [
+    (-5.0, -5.0, PASS, "声纹和防伪都通过"),
+    (-5.0, 1.0, CONFIRM, "疑似音箱播放"),
+    (1.0, 1.0, CONFIRM, "疑似合成语音、疑似音箱播放"),
+    (-5.0, 9.0, BLOCK, "疑似音箱播放"),
+    (-5.0, None, UNSURE, "没有防伪分"),
+])
+def test_either_risk_is_enough_to_stop_the_command(monkeypatch, synthetic, played, expected, words):
+    monkeypatch.setattr(judging, "GATES", ("robust", REPLAY))
+    limits = Thresholds(risk={"robust": 0.0, REPLAY: 0.0}, block={"robust": 5.0, REPLAY: 5.0})
+    assert decide(0.9, {"robust": synthetic, REPLAY: played}, limits) == (expected, words)
 
 
 def test_clean_sample_passes_and_reports_every_score(store):
     verdict = judge(store).score(make_speech(), RATE)
     assert (verdict.status, verdict.decision) == (OK, PASS)
     assert verdict.similarity == pytest.approx(1.0)
-    assert set(verdict.ms) == {"ecapa", PRIMARY, "aasist"}
+    assert set(verdict.ms) == {"ecapa", *GATES, "aasist"}
 
 
 def test_without_enrolment_risk_is_still_reported(store):
     verdict = judge(store, enrolled=False).score(make_speech(), RATE)
     assert (verdict.status, verdict.decision) == ("未注册", UNSURE)
-    assert verdict.risk[PRIMARY] == 1.0
+    assert verdict.risk[PRIMARY] == -99.0
 
 
 def test_missing_weights_and_crashes_are_reported_not_raised(store):
-    lost = judge(store, spectra_aasist=FakeDetector(error=ModelMissing("缺少权重"))).score(make_speech(), RATE)
+    lost = judge(store, primary=FakeDetector(error=ModelMissing("缺少权重"))).score(make_speech(), RATE)
     assert (lost.status, lost.decision) == ("缺少权重", UNSURE)
     crashed = judge(store, enrolled=False, aasist=FakeDetector(error=RuntimeError("boom")))
     crashed.store.add(make_speech(), RATE, ENROLL)
@@ -70,18 +85,18 @@ def test_voiceprint_is_cached_until_enrolment_changes(store):
 
 
 def test_stored_samples_are_measured_once_but_follow_new_thresholds(store):
-    subject = judge(store, spectra_aasist=FakeDetector(0.5))
+    subject = judge(store, primary=FakeDetector(-50.0))
     row = store.add(make_speech(seed=2), RATE, TRIAL, "A")
     assert subject.score_sample(row).decision == PASS
     calls = subject.encoder.calls
-    Thresholds(speaker=0.5, risk={PRIMARY: 0.4, "aasist": 0.0}).save(store.root)
+    Thresholds(speaker=0.5, risk={PRIMARY: -60.0, "aasist": 0.0}).save(store.root)
     assert subject.score_sample(row).decision == CONFIRM
     assert subject.encoder.calls == calls
 
 
 def test_temporary_failures_are_not_cached(store):
     detector = FakeDetector(error=ModelMissing("缺少权重"))
-    subject = judge(store, spectra_aasist=detector)
+    subject = judge(store, primary=detector)
     row = store.add(make_speech(seed=2), RATE, TRIAL, "A")
     assert subject.score_sample(row).status == "缺少权重"
     detector.error = None
@@ -90,5 +105,7 @@ def test_temporary_failures_are_not_cached(store):
 
 def test_thresholds_round_trip(tmp_path):
     LIMITS.save(tmp_path)
-    assert Thresholds.load(tmp_path) == LIMITS
+    loaded = Thresholds.load(tmp_path)
+    assert loaded.speaker == 0.5 and loaded.risk | LIMITS.risk == loaded.risk and loaded.block | LIMITS.block == loaded.block
+    assert loaded.risk["xlsr-sls"] == Thresholds().risk["xlsr-sls"]  # 旧文件里没有的模型用初始值
     assert "未校准" in Thresholds.load(tmp_path / "empty").risk_origin

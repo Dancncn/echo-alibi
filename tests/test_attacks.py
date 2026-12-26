@@ -9,12 +9,10 @@ import soundfile as sf
 
 from conftest import RATE, FakeDetector, make_speech
 from echo_alibi import attacks
-from echo_alibi.attacks import (CAR_AUDIO, DRIVING, ENROLL_CLIPS, LIVE, OWN_CLONE, OWN_REAL, PARKED, PORTABLE, REPLAYED,
-                                TTS_REPLAYED, Archive, Item, car, own_voice, score, summarise)
-from echo_alibi.channel import Chain
-from echo_alibi.judge import PRIMARY, Thresholds
-from echo_alibi.scorers import ANTI_SPOOF
-from echo_alibi.store import ENROLL, TRIAL
+from echo_alibi.attacks import (CAR_AUDIO, CLONED, DRIVING, ENROLL_CLIPS, LIVE, PARKED, PORTABLE, REPLAYED, SYNTHESISED,
+                                TTS_REPLAYED, Archive, Item, car, score, summarise, wild)
+from echo_alibi.judge import Thresholds
+from echo_alibi.scorers import ANTI_SPOOF, GATES
 
 
 def wav(channels: int = 1, seed: int = 0) -> bytes:
@@ -112,17 +110,17 @@ def items(live: int, replayed: int) -> list[Item]:
 
 
 def detectors(value: float) -> dict:
-    return {name: FakeDetector(value) for name in ANTI_SPOOF}
+    return {name: FakeDetector(value) for name in dict.fromkeys((*GATES, *ANTI_SPOOF))}
 
 
 def test_enrolment_clips_are_not_tested_again():
-    table = score(items(live=8, replayed=3), detectors(-5.0), SameVoice())
+    table = score(items(live=8, replayed=3), detectors(-99.0), SameVoice())
     assert table["kind"].tolist() == [LIVE] * 3 + [REPLAYED] * 3
     assert summarise(table, Thresholds())[0].set_index("语音").loc[REPLAYED, "两关后放行"] == "100%（3/3）"
 
 
 def test_flagged_replays_do_not_get_through():
-    table = score(items(live=8, replayed=3), detectors(Thresholds().risk[PRIMARY] + 1), SameVoice())
+    table = score(items(live=8, replayed=3), detectors(99.0), SameVoice())
     gates = summarise(table, Thresholds())[0].set_index("语音")
     assert gates.loc[REPLAYED, "防伪拦下"] == "100%（3/3）" and gates.loc[REPLAYED, "两关后放行"] == "0%（0/3）"
 
@@ -136,27 +134,28 @@ def test_rejected_and_unenrolled_clips_are_reported():
     assert gates.loc[LIVE, ["条数", "拒收", "通过声纹"]].tolist() == [1, 1, "不适用"]
 
 
-def test_clips_can_be_cut_to_command_length():
-    lengths = []
-
-    class Spy(FakeDetector):
-        def risk(self, wave):
-            lengths.append(wave.size)
-            return 0.0
-
-    score(items(live=6, replayed=1), {name: Spy() for name in ANTI_SPOOF}, seconds=0.5)
-    assert set(lengths) == {RATE // 2}
-
-
-def test_own_voice_goes_through_every_device(store):
-    chains = [Chain(name, np.eye(1, 800, dtype=np.float32)[0], 40.0) for name in ("d1", "d2", "d3")]
-    assert own_voice(store, detectors(0.0), SameVoice(), chains).empty
-    store.add(make_speech(), RATE, ENROLL)
-    store.add(make_speech(seed=1), RATE, TRIAL, "A")
-    store.add(make_speech(seed=2), RATE, TRIAL, "B")
-    table = own_voice(store, detectors(9.0), SameVoice(), chains)
-    assert table.groupby("kind")["detail"].nunique().to_dict() == {OWN_REAL: 3, OWN_CLONE: 3}
-    assert "中位 100%" in attacks.by_device(table, Thresholds())
+def test_wild_sampling_covers_every_condition(tmp_path, monkeypatch):
+    """按 J-SpAW 的目录和命名造一个小数据包。"""
+    path = tmp_path / "jspaw.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for speaker in ("F001", "M002"):
+            for sentence in ("AA", "AB", *(f"B{letter}" for letter in "ABCDEFG")):
+                for place in ("E1", "E4"):
+                    archive.writestr(f"x/wav/ASV/{speaker}_R1_{place}_M1_{sentence}.wav", wav())
+            for clip in [f"{speaker}_R1_E1_M3_{box}_r1_e1_{mic}_AA" for box in ("s1", "s2") for mic in ("m1", "m2")]:
+                archive.writestr(f"x/wav/PA/{clip}.wav", wav())
+                archive.writestr(f"x/wav/PA/{clip[:-2]}AB.wav", wav())
+            for tool in ("L1", "L2"):
+                archive.writestr(f"x/wav/LA/{speaker}_R1_E1_{tool}_BT.wav", wav())
+    monkeypatch.setattr(attacks, "_JSPAW", path)
+    monkeypatch.setattr(attacks, "PUBLIC", tmp_path)
+    picked = wild(log=lambda _text: None)
+    of = lambda kind, enrol=False: [item for item in picked if (item.kind, item.enrol, item.speaker) == (kind, enrol, "F001")]  # noqa: E731
+    assert len(of(LIVE, True)) == ENROLL_CLIPS and {item.item_id.split("_")[2] for item in of(LIVE, True)} == {"E1"}
+    assert sorted(item.detail for item in of(LIVE)) == ["E1/M1", "E4/M1"]
+    assert {item.detail for item in of(REPLAYED)} == {"s1/m1", "s1/m2", "s2/m1", "s2/m2"} and len(of(REPLAYED)) == 6
+    assert len(of(CLONED)) == len(of(SYNTHESISED)) == 1
+    assert [item.item_id for item in wild()] == [item.item_id for item in picked]  # 第二次直接读缓存
 
 
 def test_badly_measured_responses_are_dropped():

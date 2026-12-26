@@ -17,9 +17,9 @@ from .audio import BadAudio, describe_import, prepare, read_audio
 from .clone import CloneError, clone
 from .config import OUTPUTS, PHRASE, PHRASES
 from .evaluate import run
-from .judge import CONFIRM, PASS, PRIMARY, Judge, Verdict
+from .judge import ADVICE, BLOCK, CONFIRM, PASS, Judge, Verdict
 from .recorder import (Microphone, RecordError, describe, devices, find, refresh_devices, replay)
-from .scorers import NAMES, RISK_RANGE
+from .scorers import GATES, NAMES, RISK_RANGE
 from .store import ENROLL, GROUPS, OWNER, REFERENCE, REPLAY_AS, TRIAL, Sample, Store
 
 TRY = "试一下（不保存）"
@@ -41,7 +41,7 @@ CSS = """
 .verdict {border:1px solid var(--border-color-primary); border-radius:10px; padding:18px 20px}
 .verdict h2 {margin:0; font-size:1.7rem}
 .verdict .why {margin:2px 0 14px; color:var(--neutral-500)}
-.verdict.pass h2 {color:#1f8a5b} .verdict.confirm h2 {color:#c2571a} .verdict.unsure h2 {color:#7a7f87}
+.verdict.pass h2 {color:#1f8a5b} .verdict.confirm h2 {color:#a87f0f} .verdict.block h2 {color:#c2571a} .verdict.unsure h2 {color:#7a7f87}
 .meter {display:grid; grid-template-columns:11em 1fr 11em; gap:12px; align-items:center; margin:9px 0}
 .meter .track {position:relative; height:8px; border-radius:4px; background:var(--border-color-primary)}
 .meter .fill {position:absolute; inset:0 auto 0 0; border-radius:4px; background:#2f6b9a}
@@ -70,10 +70,10 @@ def _meter(label: str, value: float | None, limit: float, scale: str, high_is_ba
 
 def render(verdict: Verdict, judge: Judge, title: str = "") -> str:
     limits = judge.limits
-    look = {PASS: "pass", CONFIRM: "confirm"}.get(verdict.decision, "unsure")
+    look = {PASS: "pass", CONFIRM: "confirm", BLOCK: "block"}.get(verdict.decision, "unsure")
     rows = [_meter("声纹相似度", verdict.similarity, limits.speaker, "similarity", False, 2)]
     for name in judge.detectors:
-        label = f"{NAMES[name]} 风险" + ("" if name == PRIMARY else "（对照）")
+        label = f"{NAMES[name]} 风险" + ("" if name in GATES else "（对照）")
         rows.append(_meter(label, verdict.risk.get(name), limits.risk[name], name, True, 1))
     facts = [title] if title else []
     if verdict.clip:
@@ -84,8 +84,9 @@ def render(verdict: Verdict, judge: Judge, title: str = "") -> str:
         facts.append(f"推理 {sum(verdict.ms.values()):.0f} 毫秒")
     if verdict.detail:
         facts.append(verdict.detail)
+    why = "。".join(filter(None, (verdict.reason, ADVICE.get(verdict.decision))))
     return (f'<div class="verdict {look}"><h2>{verdict.decision}</h2>'
-            f'<div class="why">{html.escape(verdict.reason)}</div>{"".join(rows)}'
+            f'<div class="why">{html.escape(why)}</div>{"".join(rows)}'
             f'<div class="muted">{html.escape("　".join(facts))}</div></div>')
 
 
@@ -96,8 +97,9 @@ def counts(store: Store, judge: Judge) -> str:
         have = sum((row.group or row.role) == key for row in rows)
         name = f"{key} {GROUPS[key]}" if key in GROUPS else key
         cells.append(f'<span class="{"done" if have >= target else ""}">{name} {have}/{target}</span>')
+    lines = "　".join(f"{NAMES[name]}阈值 {limits.risk[name]:.1f}" for name in GATES)
     return (f'<div class="counts">{"".join(cells)}</div><p class="muted">声纹阈值 {limits.speaker:.2f}'
-            f'（{limits.speaker_origin}）　防伪阈值 {limits.risk[PRIMARY]:.1f}（{limits.risk_origin}）</p>')
+            f'（{limits.speaker_origin}）　{lines}（{limits.risk_origin}）</p>')
 
 
 def sample_table(store: Store) -> pd.DataFrame:

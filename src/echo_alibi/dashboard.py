@@ -11,10 +11,10 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .evaluate import by_phrase, counted, score_all
+from .evaluate import by_phrase, counted, excess, score_all
 from .judge import PRIMARY, Judge, Thresholds
 from .metrics import Rate, Separation, separation
-from .scorers import ANTI_SPOOF, NAMES, RISK_RANGE
+from .scorers import ANTI_SPOOF, GATES, NAMES
 from .store import ENROLL, GROUPS, SYNTHETIC, TRIAL, Store
 
 # 及格线是本项目自己定的，不是行业标准。改这里，仪表盘的结论就会跟着变。
@@ -24,7 +24,6 @@ MIN_COUNT = 10
 
 YES, NO, UNCLEAR, PENDING = "做到了", "没做到", "还说不准", "待测"
 _TONE = {YES: "yes", NO: "no", UNCLEAR: "unclear", PENDING: "pending"}
-_RISK = f"risk_{PRIMARY}"
 
 CSS = """
 .dash {display:grid; gap:16px}
@@ -59,10 +58,10 @@ class Scene:
     about: str
     fake: str
     real: str
-    fooled: Rate  # 克隆里，骗过声纹的
-    blocked: Rate  # 骗过声纹的克隆里，被防伪拦下的
-    passed: Rate  # 克隆里，最终放行的
-    hurt: Rate  # 真人里，被防伪当成合成的
+    fooled: Rate  # 攻击里，骗过声纹的
+    blocked: Rate  # 骗过声纹的攻击里，没有被放行的
+    passed: Rate  # 攻击里，最终放行的
+    hurt: Rate  # 真人里，被防伪误伤的
     gap: Separation | None
 
     @property
@@ -72,7 +71,7 @@ class Scene:
             if rate.total < MIN_COUNT:
                 need.append(f"{group} {GROUPS[group]}还差 {MIN_COUNT - rate.total} 条")
         if self.fooled.total >= MIN_COUNT > self.blocked.total:
-            need.append(f"骗过声纹的克隆只有 {self.blocked.total} 条，不够检验防伪")
+            need.append(f"骗过声纹的攻击只有 {self.blocked.total} 条，不够检验防伪")
         return need
 
     @property
@@ -91,43 +90,45 @@ class Scene:
     @property
     def facts(self) -> str:
         hurt = f"误伤了 {self.hurt} 的真人" if self.hurt.total else "真人误伤还没测"
-        return f"防伪拦下了 {self.blocked} 骗过声纹的克隆，{hurt}，最终放行 {self.passed} 的克隆。"
+        what = "克隆" if self.fake in SYNTHETIC else "录音回放"
+        return f"防伪拦下了 {self.blocked} 骗过声纹的{what}，{hurt}，最终放行 {self.passed} 的{what}。"
 
 
 _SCENES = (
-    ("读文件", "克隆文件直接送进系统", "B", "A"),
-    ("重录对照", "真人和克隆都经过同一套音箱、麦克风", "D", "C"),
-    ("实际使用", "对手用音箱放克隆，真人现场说", "D", "E"),
+    ("读文件", "克隆文件直接送进系统", "B", "A", GATES),
+    ("实际使用", "对手用音箱放克隆，真人现场说", "D", "E", GATES),
+    ("偷录回放", "对手偷录真人说话，再用音箱播放", "C", "E", GATES),
+    # 两边都经过音箱，所以只看合成检测，回放检测本来就该把两边都标出来
+    ("重录对照", "真人和克隆都经过同一套音箱、麦克风", "D", "C", (PRIMARY,)),
 )
 
 
 def scenes(scores: pd.DataFrame, limits: Thresholds) -> list[Scene]:
     rows = counted(scores, limits) if len(scores) else scores
     result = []
-    for name, about, fake, real in _SCENES:
-        clones, people = (_group(rows, group) for group in (fake, real))
-        known = clones.dropna(subset=["similarity", _RISK]) if len(clones) else clones
+    for name, about, fake, real, gates in _SCENES:
+        attacks, people = (_group(rows, group, limits, gates) for group in (fake, real))
+        known = attacks.dropna(subset=["similarity", "excess"]) if len(attacks) else attacks
         fooled = known[known["similarity"] >= limits.speaker] if len(known) else known
-        caught = int((fooled[_RISK] >= limits.risk[PRIMARY]).sum()) if len(fooled) else 0
-        risk = people[_RISK].dropna() if len(people) else pd.Series(dtype=float)
-        enough = min(len(known), len(risk)) >= MIN_COUNT
+        caught = int((fooled["excess"] >= 0).sum()) if len(fooled) else 0
+        over = people["excess"].dropna() if len(people) else pd.Series(dtype=float)
+        enough = min(len(known), len(over)) >= MIN_COUNT
         result.append(Scene(
             name, about, fake, real,
             fooled=Rate(len(fooled), len(known)), blocked=Rate(caught, len(fooled)),
             passed=Rate(len(fooled) - caught, len(known)),
-            hurt=Rate(int((risk >= limits.risk[PRIMARY]).sum()), len(risk)),
-            gap=separation(risk, known[_RISK], rounds=300) if enough else None,
+            hurt=Rate(int((over >= 0).sum()), len(over)),
+            gap=separation(over, known["excess"], rounds=300) if enough else None,
         ))
     return result
 
 
-def _group(rows: pd.DataFrame, group: str) -> pd.DataFrame:
+def _group(rows: pd.DataFrame, group: str, limits: Thresholds, gates: tuple[str, ...]) -> pd.DataFrame:
     if not len(rows):
         return rows
     picked = rows[(rows["group"] == group) & (rows["stage"] == "raw")].copy()
-    picked[["similarity", _RISK]] = picked[["similarity", _RISK]].apply(pd.to_numeric, errors="coerce")
-    return picked
-
+    return picked.assign(similarity=pd.to_numeric(picked["similarity"], errors="coerce"),
+                         excess=excess(picked, limits, gates))
 
 def answer(items: list[Scene], enrolled: bool) -> tuple[str, str, str]:
     """返回 (状态, 标题, 说明)。以“实际使用”为准。"""
@@ -152,7 +153,7 @@ def render(store: Store, judge: Judge) -> str:
     scores = score_all(store, judge, stages=("raw",))
     items = scenes(scores, limits)
     state, title, text = answer(items, bool(store.samples(ENROLL)))
-    main = items[2] if items[2].fooled.total and items[2].hurt.total else items[0]
+    main = items[1] if items[1].fooled.total and items[1].hurt.total else items[0]
     basis = ("阈值用部分录音校准过，这里只统计没参与校准的“展示”样本。" if limits.tuned else
              "阈值还是初始值，没用到你的录音，所以全部样本都计入。")
     return (
@@ -162,8 +163,8 @@ def render(store: Store, judge: Judge) -> str:
         f'{_number("加上防伪后，克隆还能通过", main.passed, main.name)}'
         f'{_number("真人被防伪误伤", main.hurt, main.name)}</div>'
         f'<div class="split"><div class="card"><h3>每条录音落在哪里</h3>{_scatter(scores, limits)}</div>'
-        f'<div class="card"><h3>三种场景</h3>{_scene_table(items)}'
-        f'<p class="soft" style="margin-top:10px">及格线：拦下至少 {MIN_BLOCKED:.0%} 骗过声纹的克隆，误伤不超过 {MAX_HURT:.0%} 的真人。'
+        f'<div class="card"><h3>四种场景</h3>{_scene_table(items)}'
+        f'<p class="soft" style="margin-top:10px">及格线：拦下至少 {MIN_BLOCKED:.0%} 骗过声纹的攻击，误伤不超过 {MAX_HURT:.0%} 的真人。'
         f'95% 区间整体过线才算做到。{basis}</p></div></div>'
         f'{_phrase_card(scores, limits)}'
         f'<div class="card"><h3>最近的录音</h3>{_recent(store, judge)}</div></div>'
@@ -183,7 +184,7 @@ def _scene_table(items: list[Scene]) -> str:
         f"<td>{item.blocked}</td><td>{item.hurt}</td>"
         f'<td>{f"{item.gap.eer:.0%}" if item.gap else "待测"}</td>'
         f'<td class="tag {_TONE[item.state]}">{item.state}</td></tr>' for item in items)
-    return ("<table><tr><th>场景</th><th>拦下克隆</th><th>误伤真人</th><th>等错误率</th><th>结论</th></tr>"
+    return ("<table><tr><th>场景</th><th>拦下攻击</th><th>误伤真人</th><th>等错误率</th><th>结论</th></tr>"
             f"{rows}</table>")
 
 
@@ -209,15 +210,16 @@ def _phrase_card(scores: pd.DataFrame, limits: Thresholds) -> str:
 
 _COLOR = {"A": "#2f6b9a", "C": "#2f6b9a", "E": "#2f6b9a", "F": "#8a8f98", "B": "#d9722e", "D": "#d9722e"}
 _RING = frozenset("CD")
+_SPAN = (-10.0, 10.0)
 
 
 def _scatter(scores: pd.DataFrame, limits: Thresholds) -> str:
     left, right, top, bottom, width, height = 52, 12, 14, 44, 660, 400
     x = lambda v: left + (np.clip(v, -0.2, 1) + 0.2) / 1.2 * (width - left - right)  # noqa: E731
-    low, high = RISK_RANGE[PRIMARY]
+    low, high = _SPAN
     y = lambda v: height - bottom - (np.clip(v, low, high) - low) / (high - low) * (height - top - bottom)  # noqa: E731
-    limit_x, limit_y = x(limits.speaker), y(limits.risk[PRIMARY])
-    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="声纹相似度与合成风险散点图" font-size="13" fill="currentColor">',
+    limit_x, limit_y = x(limits.speaker), y(0)
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="声纹相似度与防伪风险散点图" font-size="13" fill="currentColor">',
              f'<rect x="{limit_x:.1f}" y="{limit_y:.1f}" width="{width - right - limit_x:.1f}" '
              f'height="{height - bottom - limit_y:.1f}" fill="#1f8a5b" opacity="0.09"/>']
     for value in (0, 0.25, 0.5, 0.75, 1):
@@ -231,14 +233,15 @@ def _scatter(scores: pd.DataFrame, limits: Thresholds) -> str:
                  f'<text x="{width - right - 6}" y="{top + 14}" text-anchor="end" opacity=".75">像本人，但防伪拦下</text>'
                  f'<text x="{left + 6}" y="{height - bottom - 9}" opacity=".75">声纹没通过</text>'
                  f'<text x="{(left + width) / 2:.0f}" y="{height - 6}" text-anchor="middle" opacity=".75">声纹相似度（右边更像本人）</text>'
-                 f'<text transform="translate(14 {(top + height - bottom) / 2:.0f}) rotate(-90)" text-anchor="middle" opacity=".75">合成风险（上面更可疑）</text>')
-    shown = scores.dropna(subset=["similarity", _RISK]) if len(scores) else scores
+                 f'<text transform="translate(14 {(top + height - bottom) / 2:.0f}) rotate(-90)" text-anchor="middle" opacity=".75">防伪风险，超出阈值多少（上面更可疑）</text>')
+    shown = scores.assign(excess=excess(scores, limits)).dropna(subset=["similarity", "excess"]) if len(scores) else scores
     for values in shown.to_dict("records"):
-        group, similarity, risk = values["group"], float(values["similarity"]), float(values[_RISK])
+        group, similarity, risk = values["group"], float(values["similarity"]), values["excess"]
+        each = "，".join(f"{NAMES[name]} {float(values[f'risk_{name}']):.1f}" for name in GATES)
         look = (f'fill="none" stroke="{_COLOR[group]}" stroke-width="2"' if group in _RING
                 else f'fill="{_COLOR[group]}" opacity=".75"')
         parts.append(f'<circle cx="{x(similarity):.1f}" cy="{y(risk):.1f}" r="5" {look}><title>{values["sample_id"]} {GROUPS[group]}，{html.escape(str(values["text"]))}\n'
-                     f'声纹 {similarity:.2f}，风险 {risk:.1f}\n{values["decision"]}</title></circle>')
+                     f'声纹 {similarity:.2f}，{each}\n{values["decision"]}</title></circle>')
     if not len(shown):
         parts.append(f'<text x="{(left + width) / 2:.0f}" y="{height / 2 - 20:.0f}" text-anchor="middle" font-size="15">还没有可以画的样本</text>')
     parts.append("</svg>")
@@ -246,6 +249,9 @@ def _scatter(scores: pd.DataFrame, limits: Thresholds) -> str:
         f'<span><i class="dot" style="{f"border:2px solid {_COLOR[group]}" if group in _RING else f"background:{_COLOR[group]}"}"></i>'
         f"{group} {name}</span>" for group, name in GROUPS.items())
     return "".join(parts) + f'<div class="legend">{legend}</div>'
+
+
+_SHOWN = tuple(dict.fromkeys((*GATES, *ANTI_SPOOF)))
 
 
 def _recent(store: Store, judge: Judge, count: int = 8) -> str:
@@ -262,8 +268,8 @@ def _recent(store: Store, judge: Judge, count: int = 8) -> str:
         decision = f"{verdict.decision}（{verdict.reason}）" if trial else "不参与判定"
         text = row.text if len(row.text) <= 12 else row.text[:11] + "…"
         cells.append(f"<tr><td>{row.sample_id}</td><td>{html.escape(what)}</td><td>{html.escape(text)}</td><td>{similarity}</td>"
-                     + "".join(f"<td>{risk.get(name, '—')}</td>" for name in ANTI_SPOOF) +
+                     + "".join(f"<td>{risk.get(name, '—')}</td>" for name in _SHOWN) +
                      f"<td>{html.escape(decision)}</td><td class=\"soft\">{row.created_at[5:16].replace('T', ' ')}</td></tr>")
     return ("<table><tr><th>编号</th><th>用途</th><th>内容</th><th>声纹相似度</th>"
-            + "".join(f"<th>{NAMES[name]} 风险{'' if name == PRIMARY else '（对照）'}</th>" for name in ANTI_SPOOF)
+            + "".join(f"<th>{NAMES[name]} 风险{'' if name in GATES else '（对照）'}</th>" for name in _SHOWN)
             + f"<th>模拟结果</th><th>时间</th></tr>{''.join(cells)}</table>")

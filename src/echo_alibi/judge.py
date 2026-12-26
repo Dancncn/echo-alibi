@@ -1,4 +1,8 @@
-"""给一条语音打三个分，再给出模拟授权结果。"""
+"""给一条语音打分，再给出模拟授权结果。
+
+结果分三档：没有疑点就放行；有疑点先请用户再确认一次；把握很大时直接拦下。
+只有一条线的话，要么误伤真人，要么放过攻击。
+"""
 
 from __future__ import annotations
 
@@ -13,11 +17,12 @@ import numpy as np
 from .audio import BadAudio, Clip, prepare, read_audio, to_16k
 from .channel import simulate
 from .config import SAMPLE_RATE
-from .scorers import ANTI_SPOOF, AntiSpoof, ModelMissing, SpeakerEncoder, voiceprint
+from .scorers import ANTI_SPOOF, GATES, REPLAY, ModelMissing, SpeakerEncoder, load_detectors, trained_limits, voiceprint
 from .store import ENROLL, Sample, Store
 
 PRIMARY = ANTI_SPOOF[0]
-PASS, CONFIRM, UNSURE = "模拟放行", "需要确认", "无法判定"
+PASS, CONFIRM, BLOCK, UNSURE = "模拟放行", "需要确认", "模拟拦下", "无法判定"
+ADVICE = {CONFIRM: "真实系统这时会请用户念一串随机数字，或检查钥匙是否在附近。"}
 OK = "正常"
 
 log = logging.getLogger(__name__)
@@ -25,12 +30,15 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Thresholds:
-    """相似度不低于 speaker 算本人；风险不低于 risk 算疑似合成。"""
+    """相似度不低于 speaker 算本人；风险不低于 risk 算有疑点，不低于 block 直接拦下。"""
 
     # 声纹和 Spectra-AASIST 用模型自带的默认阈值。
     # XLSR-SLS 和 AASIST 没有自带阈值，取 CFAD 中文子集（550 条，截到 1.2 秒）的等错误率点。
+    # robust 和 replay 的阈值由 training/calibrate.py 用没参与训练的语音定，不看检验集。
     speaker: float = 0.25
-    risk: dict[str, float] = field(default_factory=lambda: {"spectra-aasist": 1.06, "xlsr-sls": 14.1, "aasist": 3.7})
+    risk: dict[str, float] = field(default_factory=lambda: {
+        "robust": 0.0, REPLAY: 0.0, "spectra-aasist": 1.06, "xlsr-sls": 14.1, "aasist": 3.7} | trained_limits("risk"))
+    block: dict[str, float] = field(default_factory=lambda: {"robust": 3.0, REPLAY: 3.0} | trained_limits("block"))
     speaker_origin: str = "模型默认值，未校准"
     risk_origin: str = "初始值，未校准"
 
@@ -41,8 +49,12 @@ class Thresholds:
 
     @classmethod
     def load(cls, root: Path) -> "Thresholds":
-        path = root / "thresholds.json"
-        return cls(**json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else cls()
+        """没存过的项用初始值，这样换了新模型，旧的阈值文件还能用。"""
+        path, initial = root / "thresholds.json", cls()
+        if not path.is_file():
+            return initial
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        return cls(**saved | {name: getattr(initial, name) | saved.get(name, {}) for name in ("risk", "block")})
 
     def save(self, root: Path) -> None:
         root.mkdir(parents=True, exist_ok=True)
@@ -62,18 +74,19 @@ class Verdict:
     clip: Clip | None = None
 
 
+_DOUBT = {REPLAY: "疑似音箱播放"}
+
+
 def decide(similarity: float | None, risk: dict[str, float | None], limits: Thresholds) -> tuple[str, str]:
     if similarity is None:
         return UNSURE, "没有声纹分"
-    if risk.get(PRIMARY) is None:
+    if any(risk.get(name) is None for name in GATES):
         return UNSURE, "没有防伪分"
-    doubts = []
-    if similarity < limits.speaker:
-        doubts.append("声纹不像本人")
-    if risk[PRIMARY] >= limits.risk[PRIMARY]:
-        doubts.append("疑似合成语音")
+    doubts = ["声纹不像本人"] if similarity < limits.speaker else []
+    doubts += [_DOUBT.get(name, "疑似合成语音") for name in GATES if risk[name] >= limits.risk[name]]
+    if any(risk[name] >= limits.block.get(name, float("inf")) for name in GATES):
+        return BLOCK, "、".join(doubts)
     return (CONFIRM, "、".join(doubts)) if doubts else (PASS, "声纹和防伪都通过")
-
 
 @dataclass(frozen=True)
 class Measurement:
@@ -90,7 +103,7 @@ class Judge:
     def __init__(self, store: Store, encoder=None, detectors: dict | None = None) -> None:
         self.store = store
         self.encoder = encoder or SpeakerEncoder()
-        self.detectors = detectors or {name: AntiSpoof(name) for name in ANTI_SPOOF}
+        self.detectors = detectors or load_detectors()
         self._measured: dict[tuple[str, str, int], Measurement] = {}
 
     @property

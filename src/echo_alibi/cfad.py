@@ -18,8 +18,9 @@ from .config import MODELS, SAMPLE_RATE
 from .judge import Thresholds
 from .metrics import eer, separation
 from .models import _CFAD, REFERENCE, missing
-from .scorers import ANTI_SPOOF, AntiSpoof
+from .scorers import ANTI_SPOOF, AntiSpoof, load_detectors
 
+_PUBLIC = tuple(name for name in ANTI_SPOOF if name != "robust")  # 只有公开模型才有公开分数可以核对
 _REF = MODELS / "reference"
 _SUBSET = _REF / "cfad_subset.parquet"
 COMMAND_S = 1.2  # 截到接近口令的长度，和初始阈值的来源一致
@@ -30,7 +31,7 @@ def published() -> pd.DataFrame:
     if missing(REFERENCE):
         raise FileNotFoundError("缺少 CFAD 参考文件，请先运行 echo-alibi fetch")
     table = pd.read_parquet(_REF / "cfad_labels.parquet").rename(columns={"utterance_id": "id"})
-    for name in ANTI_SPOOF:
+    for name in _PUBLIC:
         scores = pd.read_csv(_REF / f"cfad_scores_{name}.txt", sep=" ", names=["id", "bona"])
         table = table.merge(scores.assign(**{name: -scores["bona"]})[["id", name]], on="id")
     return table
@@ -72,7 +73,7 @@ def verify(log=print) -> pd.DataFrame:
     spoof = table["label"].astype(int).to_numpy() == 1
     waves = [sf.read(io.BytesIO(data), dtype="float32") for data in table["flac"]]
     rows = []
-    for name in ANTI_SPOOF:
+    for name in _PUBLIC:
         model = AntiSpoof(name)
         mine = np.array([model.risk(wave) for wave, _ in waves])
         treated = np.full(len(waves), np.nan)
@@ -101,7 +102,7 @@ def verify(log=print) -> pd.DataFrame:
 def bench(log=print) -> pd.DataFrame:
     """每种变化、每个模型一行：等错误率，以及沿用初始阈值时的误伤和漏判。"""
     picked, limits, rows = subset(log=log), Thresholds(), []
-    detectors = {name: AntiSpoof(name) for name in ANTI_SPOOF}
+    detectors = {name: model for name, model in load_detectors().items() if name in ANTI_SPOOF}
     clips = [(*sf.read(io.BytesIO(data), dtype="float32"), int(label) == 1)
              for data, label in zip(picked["flac"], picked["label"])]
     for stage, title in STAGES.items():

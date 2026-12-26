@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from echo_alibi.scorers import ANTI_SPOOF, NAMES, RISK_RANGE, WINDOW, fixed_window, preemphasis
+from echo_alibi.scorers import ANTI_SPOOF, GATES, NAMES, REPLAY, RISK_RANGE, WINDOW, Robust, RobustRisk, fixed_window, preemphasis
 from echo_alibi.judge import Thresholds
 
 
@@ -18,4 +18,24 @@ def test_preemphasis_matches_its_definition():
 
 def test_every_detector_has_a_name_a_range_and_a_threshold():
     for table in (NAMES, RISK_RANGE, Thresholds().risk):
-        assert set(table) == set(ANTI_SPOOF)
+        assert set(table) == {"robust", REPLAY, *ANTI_SPOOF}
+    assert set(Thresholds().block) == {"robust", REPLAY} and set(GATES) <= set(NAMES)
+
+
+def test_both_risks_come_from_one_pass():
+    torch = pytest.importorskip("torch")
+    sizes = []
+
+    class Network:
+        layer_weights = torch.zeros(1)
+
+        def __call__(self, batch):
+            sizes.append(batch.shape[1])
+            return torch.tensor([[3.0, 1.0]]), torch.tensor([[0.0, 4.0]])
+
+    network = Robust()
+    network._model = Network()
+    for seconds in (0.5, 9.0):
+        wave = np.full(int(seconds * 16_000), seconds, np.float32)
+        assert [RobustRisk(network, index).risk(wave) for index in (0, 1)] == [2.0, -4.0]
+    assert sizes == [16_000, 64_000]  # 每条只推理一次；太短的补到 1 秒，太长的取前 4 秒
