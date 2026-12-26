@@ -185,7 +185,9 @@ C 对 D 是关键。如果只拿真人现场和克隆重录相比，就分不清
 1. 用免费的 IEEE 账号登录 [IEEE DataPort](https://ieee-dataport.org/open-access/remasc-realistic-replay-attack-corpus-voice-controlled-systems)，下载 `remasc.zip`（92 GB）。
 2. 运行 `echo-alibi attacks --remasc D:\path\to\remasc.zip`。程序直接从压缩包里抽样，不用解压。
 
-**现状：** 完整数据要登录才能下载，还没有跑。读取程序只用官方公开的小样本验证过，其中 8 条可测的录音类别全部识别正确。
+**现状：** 完整数据要登录才能下载，还没有跑。读取程序已用官方公开的小样本验证，8 条可测录音的类别全部识别正确。
+
+这 8 条的判定结果：4 条真人录音回放一条都没拦下，4 条真人说话误伤了 2 条，分别在有背景声的室内和车内。样本太少，不能当结论，但说明真实阵列录音上的误伤也需要重点检查。
 
 它不能代替克隆测试：里面的合成语音是 Google 的通用音色，不是针对某个人的克隆，内容也都是英文。
 
