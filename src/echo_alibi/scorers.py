@@ -29,7 +29,8 @@ GATES = (ANTI_SPOOF[0], REPLAY) if TRAINED else (ANTI_SPOOF[0],)
 NAMES = {"robust": "合成检测", REPLAY: "回放检测", "spectra-aasist": "Spectra-AASIST", "xlsr-sls": "XLSR-SLS",
          "aasist": "AASIST"}
 RISK_RANGE = {"robust": (-10.0, 10.0), REPLAY: (-10.0, 10.0), "spectra-aasist": (-6.0, 6.0), "xlsr-sls": (0.0, 18.0),
-              "aasist": (-8.0, 8.0)}  # 画图用的范围PREEMPHASIS = {"spectra-aasist": 0.97}
+              "aasist": (-8.0, 8.0)}  # 画图用的范围
+PREEMPHASIS = {"spectra-aasist": 0.97}
 
 
 class ModelMissing(RuntimeError):

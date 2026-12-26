@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from echo_alibi.scorers import ANTI_SPOOF, GATES, NAMES, REPLAY, RISK_RANGE, WINDOW, Robust, RobustRisk, fixed_window, preemphasis
+from echo_alibi.scorers import ANTI_SPOOF, GATES, NAMES, REPLAY, RISK_RANGE, WINDOW, AntiSpoof, Robust, RobustRisk, fixed_window, preemphasis
 from echo_alibi.judge import Thresholds
 
 
@@ -20,6 +20,21 @@ def test_every_detector_has_a_name_a_range_and_a_threshold():
     for table in (NAMES, RISK_RANGE, Thresholds().risk):
         assert set(table) == {"robust", REPLAY, *ANTI_SPOOF}
     assert set(Thresholds().block) == {"robust", REPLAY} and set(GATES) <= set(NAMES)
+
+
+@pytest.mark.parametrize("name, amount", [("spectra-aasist", 0.97), ("aasist", 0.0)])
+def test_public_models_get_the_input_their_authors_used(name, amount):
+    heard = []
+
+    class Session:
+        def run(self, _outputs, inputs):
+            heard.append(inputs["wav"])
+            return [np.array([[0.0, 2.5]])]
+
+    detector, wave = AntiSpoof(name), np.random.default_rng(0).normal(0, 0.1, 9000).astype(np.float32)
+    detector._session = Session()
+    assert detector.risk(wave) == -2.5  # “真人”得分取反
+    assert np.array_equal(heard[0][0], fixed_window(preemphasis(wave, amount)))
 
 
 def test_both_risks_come_from_one_pass():
