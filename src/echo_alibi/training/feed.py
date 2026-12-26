@@ -20,13 +20,20 @@ from .threads import single_threaded
 
 DENOISERS = ("wiener", "gtcrn", "dpdfnet", "webrtc")  # DTLN 和 MetricGAN+ 留作检验：训练时没见过的降噪
 
-# (每批的份数, 来源, 合成, 经过音箱, 是否由程序模拟音箱)。来源写 * 表示不限
+# (每批的份数, 来源, 合成, 经过音箱, 是否由程序模拟音箱)
 MIX = (
-    (7, "EchoFake", 0, 0, False), (6, "DECRO", 0, 0, False), (9, "far", 0, 0, False),
-    (4, "near", 0, 0, False), (6, "ASVspoof 2017", 0, 0, False),
-    (5, "EchoFake", 0, 1, False), (6, "ASVspoof 2017", 0, 1, False), (3, "ReplayDF", 0, 1, False), (8, "*", 0, 0, True),
-    (7, "EchoFake", 1, 0, False), (5, "DECRO", 1, 0, False), (7, "MLAAD", 1, 0, False),
-    (7, "EchoFake", 1, 1, False), (4, "ReplayDF", 1, 1, False), (12, "*", 1, 0, True),
+    # 真人开口
+    (7, "echofake", 0, 0, False), (4, "decro", 0, 0, False), (7, "aishell3", 0, 0, False), (8, "car_far", 0, 0, False),
+    (4, "car_near", 0, 0, False), (5, "asvspoof2017", 0, 0, False), (10, "far_live", 0, 0, False),
+    # 真人录音经音箱：真实重录，再加程序模拟
+    (5, "echofake", 0, 1, False), (6, "asvspoof2017", 0, 1, False), (3, "replaydf", 0, 1, False), (4, "far_played", 0, 1, False),
+    (3, "echofake", 0, 0, True), (3, "aishell3", 0, 0, True), (2, "decro", 0, 0, True), (2, "car_near", 0, 0, True),
+    (2, "far_live", 0, 0, True),
+    # 合成语音直接送入
+    (6, "echofake", 1, 0, False), (5, "decro", 1, 0, False), (6, "mlaad", 1, 0, False), (9, "clones", 1, 0, False),
+    # 合成语音经音箱
+    (5, "echofake", 1, 1, False), (4, "replaydf", 1, 1, False),
+    (4, "echofake", 1, 0, True), (2, "decro", 1, 0, True), (3, "mlaad", 1, 0, True), (5, "clones", 1, 0, True),
 )
 
 
@@ -47,15 +54,12 @@ class Maker:
 
         self.recipe, self.pool = recipe, Pool()
         table = self.pool.index[self.pool.index["split"] == recipe.split]
-        place = table["device"].where(table["source"] == "AISHELL-5", "")
-        self.far = set(table.index[place == "far"])
+        source = table["file"].where(table["file"] != "car_speech", "car_" + table["device"])
+        # 本身就是远处录的，或者已经是重录，不再叠加房间
+        self.far = set(table.index[(source == "car_far") | ((source == "far_live") & (table["device"] != "near"))])
         self.choices, shares = [], []
-        for share, source, synthetic, played, simulate in MIX:
-            rows = table[(table["synthetic"] == synthetic) & (table["played"] == played)]
-            if source in ("far", "near"):
-                rows = rows[place.loc[rows.index] == source]
-            elif source != "*":
-                rows = rows[rows["source"] == source]
+        for share, name, synthetic, played, simulate in MIX:
+            rows = table[(source == name) & (table["synthetic"] == synthetic) & (table["played"] == played)]
             if len(rows):
                 self.choices.append((_groups(rows), synthetic, int(played or simulate), simulate))
                 shares.append(share)
@@ -88,9 +92,9 @@ class Maker:
 
 
 def _groups(rows: pd.DataFrame) -> list[np.ndarray]:
-    """先均匀选合成工具或设备，再选语音，避免条数多的来源占满。"""
+    """先均匀选合成工具或设备，再选语音，避免条数多的占满。"""
     key = rows["system"].where(rows["system"] != "", rows["device"])
-    return [part.index.to_numpy() for _, part in rows.groupby(key.where(rows["source"] != "AISHELL-5", ""))]
+    return [part.index.to_numpy() for _, part in rows.groupby(key)]
 
 
 _maker: Maker | None = None

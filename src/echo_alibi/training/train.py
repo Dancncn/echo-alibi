@@ -31,7 +31,7 @@ class Plan:
     name: str = "robust"
     start: str = ""  # 接着哪一轮的结果训练，例如 first/step5000；留空就从公开权重开始
     steps: int = 9000
-    encoder_rate: float = 1e-5
+    encoder_rate: float = 2e-5
     head_rate: float = 1e-4
     warmup: int = 400
     workers: int = 10

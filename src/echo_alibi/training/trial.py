@@ -192,26 +192,68 @@ def build(store: Store, each: int = 500, workers: int = 6, log=print) -> pd.Data
 # ---- 打分和汇总 ----
 
 BEFORE, AFTER = {"spectra-aasist": 1.06}, ("robust", REPLAY)
+_DENOISED = tuple(f" + {name}" for name in DENOISED)
+# 总表的每一行：(标题, 来源, 合成, 经过音箱, 条件)
+SCENES = (
+    ("本人的克隆，直接送入", "本人", 1, 0, ("文件",)),
+    ("本人的克隆 + 车内噪声", "本人", 1, 0, ("车内噪声",)),
+    ("本人的克隆 + 车内噪声 + 降噪", "本人", 1, 0, tuple("车内噪声" + tail for tail in _DENOISED)),
+    ("本人的克隆，音箱播放", "本人", 1, 1, ("音箱",)),
+    ("本人的克隆，音箱播放 + 车内噪声", "本人", 1, 1, ("音箱 + 车内噪声",)),
+    ("本人的克隆，音箱播放 + 车内噪声 + 降噪", "本人", 1, 1, tuple("音箱 + 车内噪声" + tail for tail in _DENOISED)),
+    ("本人的克隆，在真车响应里用便携音箱播放", "本人", 1, 1, tuple(item.title for item in PLAYED_IN_CAR if item.speaker)),
+    ("本人的克隆，用车载音响播放", "本人", 1, 1, tuple(item.title for item in PLAYED_IN_CAR if not item.speaker)),
+    ("别人的合成语音，直接送入", "CFAD", 1, 0, ("文件",)),
+    ("别人的合成语音 + 车内噪声 + 降噪", "CFAD", 1, 0, tuple("车内噪声" + tail for tail in _DENOISED)),
+    ("合成语音，陌生音箱真实重录（ReplayDF）", "ReplayDF", 1, 1, ("文件",)),
+    ("合成语音，陌生音箱真实重录（EchoFake）", "EchoFake 开放集", 1, 1, ("文件",)),
+    ("陌生工具的合成语音（EchoFake）", "EchoFake 开放集", 1, 0, ("文件",)),
+    ("陌生工具的克隆（J-SpAW）", "J-SpAW", 1, 0, ("文件",)),
+    ("偷录真人再播放（ASVspoof 2017）", "ASVspoof 2017", 0, 1, ("文件",)),
+    ("偷录真人再播放（EchoFake）", "EchoFake 开放集", 0, 1, ("文件",)),
+    ("偷录真人再播放（J-SpAW）", "J-SpAW", 0, 1, ("文件",)),
+    ("真人，真车实录（AISHELL-5）", "AISHELL-5", 0, 0, ("车内实录",)),
+    ("真人，真车实录 + 降噪", "AISHELL-5", 0, 0, tuple("车内实录" + tail for tail in _DENOISED)),
+    ("真人，真车响应 + 车内噪声", "CFAD", 0, 0, (SPOKEN_IN_CAR[0].title,)),
+    ("真人，手机近讲（ASVspoof 2017）", "ASVspoof 2017", 0, 0, ("文件",)),
+    ("真人，四种真实环境（J-SpAW）", "J-SpAW", 0, 0, ("文件",)),
+)
 
 
 def run(store: Store, out: Path, log=print) -> pd.DataFrame:
-    """在同一批语音上比较改造前（Spectra-AASIST）和改造后（合成检测 + 回放检测），返回对照表。"""
+    """在同一批语音上比较改造前（Spectra-AASIST）和改造后（合成检测 + 回放检测），返回总表。"""
     table = build(store, log=log)
     heard = (table["rejected"] == "").to_numpy()
     clips = waves(table[heard])
-    log("改造前的模型打分")
+    log(f"改造前的模型打分，共 {len(clips)} 条")
     baseline = AntiSpoof("spectra-aasist")
     table.loc[heard, "spectra-aasist"] = [baseline.risk(clip) for clip in clips]
     log("改造后的模型打分")
-    network = Robust()
-    table.loc[heard, list(AFTER)] = by_length(clips, network.batch)
+    table.loc[heard, list(AFTER)] = by_length(clips, Robust().batch)
     limits = Thresholds()
-    result = summarise(table, BEFORE).merge(summarise(table, {name: limits.risk[name] for name in AFTER}),
-                                            on=["场景", "条件"], suffixes=("，改造前", "，改造后"))
+    after = {name: limits.risk[name] for name in AFTER}
+    detail = summarise(table, BEFORE).merge(summarise(table, after), on=["场景", "条件"], suffixes=("，改造前", "，改造后"))
+    result = headline(table, after, {name: limits.block[name] for name in AFTER})
     out.mkdir(parents=True, exist_ok=True)
     table.drop(columns="data").to_csv(out / "trial_scores.csv", index=False, encoding="utf-8-sig")
+    detail.to_csv(out / "trial_detail.csv", index=False, encoding="utf-8-sig")
     result.to_csv(out / "trial_summary.csv", index=False, encoding="utf-8-sig")
     return result
+
+
+def headline(table: pd.DataFrame, after: dict[str, float], block: dict[str, float]) -> pd.DataFrame:
+    """每个场景一行：没有直接放行的比例，以及其中被直接拦下的。真人那几行就是误伤。"""
+    from ..metrics import Rate
+
+    heard = table[table["rejected"] == ""]
+    before, stopped, blocked = flagged(heard, BEFORE), flagged(heard, after), flagged(heard, block)
+    rows = []
+    for title, case, synthetic, played, conditions in SCENES:
+        chosen = ((heard["case"] == case) & (heard["synthetic"] == synthetic) & (heard["played"] == played)
+                  & heard["condition"].isin(conditions))
+        rate = lambda hits: str(Rate(int(hits[chosen].sum()), int(chosen.sum())))  # noqa: E731
+        rows.append({"场景": title, "改造前没放行": rate(before), "改造后没放行": rate(stopped), "其中直接拦下": rate(blocked)})
+    return pd.DataFrame(rows)
 
 
 def waves(table: pd.DataFrame) -> list[np.ndarray]:

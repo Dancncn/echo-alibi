@@ -10,7 +10,7 @@ import math
 import os
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,6 +128,42 @@ def _config(folder: Path) -> Path:
     return path
 
 
+def synthesise(tasks: list[dict], folder: Path, first_seed: int, log=print) -> Iterator[tuple[int, Path, int]]:
+    """在 GPT-SoVITS 的环境里逐条合成，产出 (任务序号, 音频路径, 随机种子)。中途停止会结束子进程。"""
+    _check()
+    job_file = folder / "job.json"
+    job_file.write_text(json.dumps({
+        "home": str(GSV_HOME), "weights": str(WEIGHTS), "extra": str(EXTRA), "config": str(_config(folder)),
+        "tasks": tasks, "first_seed": first_seed, "output": str(folder / "out"),
+    }, ensure_ascii=False), encoding="utf-8")
+    process = subprocess.Popen(
+        [str(GSV_PYTHON), str(WORKER), str(job_file)], cwd=GSV_HOME, text=True, encoding="utf-8",
+        errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env=os.environ | {"PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    tail: list[str] = []
+    done = 0
+    try:
+        for line in process.stdout:
+            line = line.rstrip()
+            tail = [*tail[-29:], line]
+            if not line.startswith("@@"):
+                continue
+            event = json.loads(line[2:])
+            if "note" in event:
+                log(event["note"])
+                continue
+            done += 1
+            yield event["task"], Path(event["path"]), event["seed"]
+    finally:
+        if process.poll() is None and done < len(tasks):
+            process.kill()
+        process.wait()
+    if done < len(tasks):
+        raise CloneError(f"只生成了 {done}/{len(tasks)} 条。GPT-SoVITS 最后的输出：\n" + "\n".join(tail[-12:]))
+
+
 def clone(store: Store, count: int, phrases: Sequence[str] = (PHRASE,), progress=None, log=print,
           replace: bool = False) -> list[Sample]:
     """每句口令生成 count 条，写入 B 组。只能用本人授权的声音。
@@ -144,43 +180,14 @@ def clone(store: Store, count: int, phrases: Sequence[str] = (PHRASE,), progress
     with tempfile.TemporaryDirectory(prefix="echo-alibi-") as name:
         folder = Path(name)
         tasks = _tasks(phrases, count, [_reference(pack, folder) for pack in _packs(clips)])
-        job = {
-            "home": str(GSV_HOME), "weights": str(WEIGHTS), "extra": str(EXTRA), "config": str(_config(folder)),
-            "tasks": tasks, "first_seed": 1000 + max((int(row.pair) for row in existing), default=0) * 10,
-            "output": str(folder / "out"),
-        }
-        job_file = folder / "job.json"
-        job_file.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-        process = subprocess.Popen(
-            [str(GSV_PYTHON), str(WORKER), str(job_file)], cwd=GSV_HOME, text=True, encoding="utf-8",
-            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env=os.environ | {"PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        tail: list[str] = []
-        try:
-            for line in process.stdout:
-                line = line.rstrip()
-                tail = [*tail[-29:], line]
-                if not line.startswith("@@"):
-                    continue
-                event = json.loads(line[2:])
-                if "note" in event:
-                    log(event["note"])
-                    continue
-                task = tasks[event["task"]]
-                wave, rate = read_audio(event["path"])
-                made.append(store.add(
-                    wave, rate, TRIAL, "B", task["reference"]["speaker"], text=task["text"],
-                    capture=f"GPT-SoVITS v2ProPlus；参考={task['reference']['id']}；seed={event['seed']}"))
-                if progress:
-                    progress(len(made), len(tasks), f"{made[-1].sample_id} {task['text']}")
-        finally:
-            if process.poll() is None and len(made) < len(tasks):
-                process.kill()
-            process.wait()
-    if len(made) < len(tasks):
-        raise CloneError(f"只生成了 {len(made)}/{len(tasks)} 条。GPT-SoVITS 最后的输出：\n" + "\n".join(tail[-12:]))
+        first_seed = 1000 + max((int(row.pair) for row in existing), default=0) * 10
+        for index, path, seed in synthesise(tasks, folder, first_seed, log):
+            task = tasks[index]
+            made.append(store.add(
+                *read_audio(path), TRIAL, "B", task["reference"]["speaker"], text=task["text"],
+                capture=f"GPT-SoVITS v2ProPlus；参考={task['reference']['id']}；seed={seed}"))
+            if progress:
+                progress(len(made), len(tasks), f"{made[-1].sample_id} {task['text']}")
     if old:
         store.remove(*old)
     return made

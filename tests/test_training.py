@@ -77,9 +77,20 @@ def test_summary_counts_a_hit_when_either_risk_is_high():
     assert row["真人录音经音箱，拦下"] == "100%（1/1）" and row["合成经音箱，拦下"] == ""  # 被拒收的不计数
 
 
+def test_headline_separates_confirmation_from_blocking():
+    risks = [(0.0, 0.0, 0.0), (2.0, 1.5, 0.0), (0.0, 0.0, 9.0)]  # 改造前、合成、回放
+    table = pd.DataFrame([{"case": "本人", "condition": "文件", "synthetic": 1, "played": 0, "rejected": "",
+                           "spectra-aasist": before, "robust": fake, "replay": play} for before, fake, play in risks])
+    row = trial.headline(table, {"robust": 1.0, "replay": 1.0}, {"robust": 5.0, "replay": 5.0}).iloc[0]
+    assert row.tolist() == ["本人的克隆，直接送入", "33%（1/3）", "67%（2/3）", "33%（1/3）"]
+    known = {item.title for group in (trial.DIRECT, trial.PLAYED, trial.SPOKEN_IN_CAR, trial.PLAYED_IN_CAR, trial.IN_CAR)
+             for item in group}
+    assert {name for *_, names in trial.SCENES for name in names} <= known
+
+
 def test_groups_balance_synthesis_tools_and_devices():
-    rows = pd.DataFrame({"system": ["a"] * 9 + ["b"], "device": "", "source": "甲"})
-    assert sorted(len(group) for group in feed._groups(rows)) == [1, 9]
+    rows = pd.DataFrame({"system": ["a"] * 9 + ["b", ""], "device": [""] * 10 + ["音箱"]})
+    assert sorted(len(group) for group in feed._groups(rows)) == [1, 1, 9]
 
 
 def test_pool_reads_each_clip_back(tmp_path):

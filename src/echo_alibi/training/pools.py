@@ -24,7 +24,7 @@ _ECHOFAKE = ("EchoFake/EchoFake", "4d8bd5f8458b55770d9cac6b944c7bd016168d3a")
 POOL = TRAIN / "pool"
 NOISE = POOL / "noise.npz"
 MAX_S = 4.5
-SOURCES = ("echofake", "car_speech", "decro", "mlaad", "asvspoof2017", "replaydf")
+SOURCES = ("echofake", "car_speech", "far_live", "far_played", "aishell3", "clones", "decro", "mlaad", "asvspoof2017", "replaydf")
 VAL_SHARE = 20  # 每 20 位说话人（或设备、合成工具）留一位只用来验证
 
 
@@ -81,12 +81,16 @@ def _rows(name: str) -> Iterator[dict]:
         yield from echofake("train")
         yield from echofake("dev")
         return
-    for batch in pq.ParquetFile(TRAIN / f"{name}.parquet").iter_batches(batch_size=256):
+    path = TRAIN / f"{name}.parquet"
+    people = pd.read_parquet(path, columns=["speaker", "split"])
+    # 车里的真人太少，按编号抽签可能一个都抽不到，所以直接留两位
+    held = sorted(people.loc[people["split"] == "train", "speaker"].unique())[-2:] if name == "car_speech" else []
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=256):
         for row in batch.to_pylist():
             if row["split"] == "test":
                 continue
             key = row["system"] if name == "mlaad" else row["device"] if name == "replaydf" else row["speaker"]
-            if zlib.crc32((key or row["item_id"]).encode()) % VAL_SHARE == 0:
+            if row["speaker"] in held or (not held and zlib.crc32((key or row["item_id"]).encode()) % VAL_SHARE == 0):
                 row["split"] = "val"
             yield row
 
