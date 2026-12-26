@@ -6,6 +6,12 @@ from echo_alibi.audio import (MIN_VOICED_S, TARGET_DBFS, BadAudio, describe_impo
                               write_wav)
 
 
+def rumble(size: int) -> np.ndarray:
+    """像行车噪声一样集中在低频的轰鸣。"""
+    wave = np.cumsum(np.random.default_rng(0).normal(0, 1, size))
+    return (0.4 * (wave - wave.mean()) / np.abs(wave).max()).astype(np.float32)
+
+
 def test_silence_length_does_not_change_model_input():
     speech = make_speech(silence=0.0)
     short = np.concatenate([np.zeros(RATE // 5, np.float32), speech, np.zeros(RATE // 5, np.float32)])
@@ -56,6 +62,14 @@ def test_windows_recorder_m4a_is_decoded(tmp_path):
     assert "有损" in describe_import(path) and "有损" not in describe_import("x.wav")
 
 
+def test_speech_is_found_under_road_rumble():
+    """回归：行驶时的低频轰鸣比人声响得多，曾导致人声被拒收，或把轰鸣当成人声。"""
+    speech = make_speech()
+    assert prepare(speech + rumble(speech.size), RATE).voiced_s == pytest.approx(1.2, abs=0.15)
+    with pytest.raises(BadAudio):
+        prepare(rumble(speech.size), RATE)
+
+
 def test_not_an_audio_file(tmp_path):
     (tmp_path / "x.wav").write_text("hello")
     with pytest.raises(BadAudio, match="读不出"):
@@ -65,8 +79,7 @@ def test_not_an_audio_file(tmp_path):
 def test_clipping_and_noise_are_flagged():
     clipped = np.clip(make_speech(level=2.0), -1, 1)
     assert any("削波" in text for text in prepare(clipped, RATE).warnings)
-    noise = np.random.default_rng(0).normal(0, 0.02, make_speech().size).astype(np.float32)
-    assert any("噪声" in text for text in prepare(make_speech() + noise, RATE).warnings)
+    assert any("噪声" in text for text in prepare(make_speech() + rumble(make_speech().size), RATE).warnings)
 
 
 @pytest.mark.parametrize("speech", [0.0, 1.0])

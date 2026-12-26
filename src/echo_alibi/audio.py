@@ -14,16 +14,19 @@ import av
 import numpy as np
 import soundfile as sf
 import soxr
+from scipy.signal import butter, sosfiltfilt
 
 from .config import SAMPLE_RATE
 
 TARGET_DBFS = -26.0
 TRIM_MARGIN_S = 0.05
 MIN_VOICED_S = 0.4
-# 人声的响度有起伏，底噪没有。CFAD 551 条语音（真人和合成都有）及其 4 种模拟变体最小 10.6 dB，本机两支麦克风的底噪是 4–6 dB。
+# 人声的响度有起伏，噪声没有。300 Hz 以上，CFAD 的语音及其 4 种模拟变体最小 12 dB，真实车内噪声最大 7 dB。
 MIN_SWING_DB = 10.0
 NO_SPEECH = "没有听到清楚的人声，可能是没说话，或者环境太吵"
 _FRAME, _HOP = int(0.02 * SAMPLE_RATE), int(0.01 * SAMPLE_RATE)
+# 行车噪声集中在低频，会盖过语音的响度起伏，所以找人声时只看 300 Hz 以上。送进模型的声音不受影响
+_VOICE_BAND = butter(4, 300, btype="highpass", fs=SAMPLE_RATE, output="sos")
 
 
 class BadAudio(ValueError):
@@ -90,7 +93,7 @@ def _frame_db(wave: np.ndarray) -> np.ndarray:
 
 def voiced_span(wave: np.ndarray) -> tuple[int, int]:
     """首个到末个有声段的采样范围。阈值随峰值和底噪自适应，忽略短于 60 ms 的突发声。"""
-    level = _frame_db(wave)
+    level = _frame_db(sosfiltfilt(_VOICE_BAND, np.pad(wave, (0, max(0, _FRAME - wave.size)))))
     peak, floor = np.percentile(level, 95), np.percentile(level, 10)
     if peak < -60:
         raise BadAudio("几乎是静音，请检查麦克风是否静音、Windows 是否允许访问麦克风")
