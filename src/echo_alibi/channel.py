@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.signal import butter, fftconvolve, sosfilt
 
@@ -24,6 +26,20 @@ DIRECT_TO_REVERB_DB = 5.0
 SNR_DB = 20.0
 
 
+@dataclass(frozen=True)
+class Chain:
+    """一组真实的音箱和麦克风：实测的脉冲响应，以及真实重录里测得的信噪比。"""
+
+    name: str
+    response: np.ndarray
+    snr_db: float
+
+
+def play_through(chain: Chain, wave: np.ndarray, seed: int) -> np.ndarray:
+    """让语音经过一组实测设备，再加上这组设备的底噪。不含音箱的失真。"""
+    return _noise(fftconvolve(wave, chain.response), np.random.default_rng(seed), chain.snr_db).astype(np.float32)
+
+
 def simulate(stage: str, wave: np.ndarray, seed: int) -> np.ndarray:
     """输入输出都是 16 kHz 单声道。同一个 seed 结果固定。"""
     if stage not in STAGES:
@@ -34,7 +50,7 @@ def simulate(stage: str, wave: np.ndarray, seed: int) -> np.ndarray:
     if stage in ("reverb", "all"):
         wave = _reverb(wave, rng)
     if stage in ("noise", "all"):
-        wave = _noise(wave, rng)
+        wave = _noise(wave, rng, SNR_DB)
     return np.asarray(wave, dtype=np.float32)
 
 
@@ -52,10 +68,10 @@ def _reverb(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return fftconvolve(wave, response)
 
 
-def _noise(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+def _noise(wave: np.ndarray, rng: np.random.Generator, snr_db: float) -> np.ndarray:
     spectrum = np.fft.rfft(rng.normal(size=wave.size))
     spectrum /= np.sqrt(np.maximum(np.fft.rfftfreq(wave.size, 1 / SAMPLE_RATE), 50.0))
     noise = np.fft.irfft(spectrum, wave.size)
     start, end = voiced_span(wave)
-    gain = 10 ** ((rms_dbfs(wave[start:end]) - SNR_DB - rms_dbfs(noise)) / 20)
+    gain = 10 ** ((rms_dbfs(wave[start:end]) - snr_db - rms_dbfs(noise)) / 20)
     return wave + noise * gain

@@ -54,7 +54,7 @@ def cabin(args) -> None:
 def attacks(args) -> None:
     from .attacks import run
 
-    run(OUTPUTS / "attacks", args.remasc)
+    run(OUTPUTS / "attacks", Store(args.data), args.remasc)
 
 
 def devices(_args) -> None:
@@ -157,8 +157,8 @@ def main(argv: list[str] | None = None) -> None:
     command("bench", bench, "用 CFAD 测播放链路每种变化的影响，不需要自己的录音")
     command("cabin", cabin, "测车内噪声、麦克风阵列和降噪对防伪的影响").add_argument(
         "--snr", type=float, default=10.0, help="单个麦克风上语音频段的信噪比，单位 dB")
-    command("attacks", attacks, "用公开的真实录音测回放攻击和音箱重录后的合成语音").add_argument(
-        "--remasc", type=Path, help="改测车内场景：从 IEEE DataPort 下载的 remasc.zip 的路径")
+    command("attacks", attacks, "用公开的真实录音和实测音箱检验拦截方案，不出声").add_argument(
+        "--remasc", help="只测车内场景：ReMASC 的下载链接（加引号），或 remasc.zip 的路径")
     command("devices", devices, "列出麦克风和扬声器")
 
     groups = ["enroll", "ref", *GROUPS]
