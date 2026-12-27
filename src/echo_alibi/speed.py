@@ -42,12 +42,14 @@ def run(rounds: int = 50, threads: int = 0) -> tuple[pd.DataFrame, str]:
         return [1000 * value for value in (*np.diff(marks), marks[-1] - marks[0])]
 
     once(_speech_like(LENGTHS_S[0], 0))
-    loading, rows = time.perf_counter() - started, []
+    loading = time.perf_counter() - started
     for seconds in LENGTHS_S:
         once(_speech_like(seconds, 0))  # 每种长度的第一次偏慢，不计入
-        spent = np.array([once(_speech_like(seconds, seed)) for seed in range(1, rounds + 1)])
-        rows.append(dict(zip(("语音长度", "预处理", "声纹", "防伪", "合计", "合计，最慢的 5%"),
-                             (f"{seconds} 秒", *np.median(spent, axis=0), np.percentile(spent[:, -1], 95)))))
+    # 两种长度交替测，显卡升降频对它们的影响才一样。形状是 (次数, 长度, 步骤)
+    spent = np.array([[once(_speech_like(seconds, seed)) for seconds in LENGTHS_S] for seed in range(1, rounds + 1)])
+    middle, slow = np.median(spent, axis=0), np.percentile(spent[..., -1], 95, axis=0)
+    rows = [{"语音长度": f"{seconds} 秒", **dict(zip(("预处理", "声纹", "防伪", "合计"), middle[index])),
+             "合计，最慢的 5%": slow[index]} for index, seconds in enumerate(LENGTHS_S)]
     if torch.cuda.is_available():
         device = f"{torch.cuda.get_device_name()}，模型和计算占显存 {torch.cuda.max_memory_reserved() / 2**30:.1f} GB"
     else:

@@ -223,7 +223,7 @@ SCENES = (
 
 @dataclass(frozen=True)
 class Contrast:
-    """同一来源、同样处理的真人和攻击，看分数能分多开。这和阈值定在哪里无关。"""
+    """同一来源、同样处理的真人和攻击，看分数能分多开。这和拦截的松紧无关。"""
 
     title: str
     case: str

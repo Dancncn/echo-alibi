@@ -77,7 +77,7 @@ def trial(args) -> None:
 
     result, apart = run(Store(args.data), OUTPUTS / "trial")
     print(result.to_string(index=False))
-    print("\n和阈值无关的分数。等错误率越低越好，50% 等于瞎猜；AUC 满分是 1，0.5 等于瞎猜")
+    print("\n和拦截松紧无关的分数。等错误率越低越好，50% 等于瞎猜；AUC 满分是 1，0.5 等于瞎猜")
     print(apart.to_string(index=False, formatters={name: "{:.3f}".format if "AUC" in name else "{:.1%}".format
                                                    for name in apart.columns[3:]}))
 

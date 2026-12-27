@@ -1,9 +1,15 @@
-import numpy as np
-import pytest
+import io
 
-from conftest import RATE, make_speech
+import numpy as np
+import pandas as pd
+import pytest
+import soundfile as sf
+
+from conftest import RATE, FakeDetector, FakeEncoder, make_speech
 from echo_alibi import cabin
 from echo_alibi.cabin import STAGES, Cabin, band_level, beamform, wiener
+from echo_alibi.judge import Judge
+from echo_alibi.scorers import ANTI_SPOOF
 
 
 @pytest.fixture(scope="module")
@@ -49,3 +55,17 @@ def test_wiener_lowers_the_noise_floor_and_keeps_the_speech():
     assert band_level(noisy[quiet]) - band_level(cleaned[quiet]) > 10
     voiced = slice(cabin._PAD, -cabin._PAD)
     assert np.corrcoef(cleaned[voiced], speech[voiced])[0, 1] > 0.95
+
+
+def test_run_only_uses_the_models_the_judge_already_loaded(noise, store, monkeypatch):
+    """再加载一份会占满显存，慢到跑不完。"""
+    audio = io.BytesIO()
+    sf.write(audio, make_speech(), RATE, format="FLAC")
+    judge = Judge(store, FakeEncoder(), {name: FakeDetector(1.0) for name in ANTI_SPOOF})
+    for name, fake in (("Judge", lambda _store: judge), ("load_noise", lambda: noise),
+                       ("NeuralDenoiser", lambda: lambda wave: wave),
+                       ("subset", lambda log: pd.DataFrame({"flac": [audio.getvalue()] * 4, "label": list("0011")}))):
+        monkeypatch.setattr(cabin, name, fake)
+    own, public = cabin.run(store, log=lambda _text: None)
+    assert own.empty and len(public) == len(STAGES) * len(ANTI_SPOOF)
+    assert (public["等错误率"] == 0.5).all()  # 假模型给所有语音同一个分数

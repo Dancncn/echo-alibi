@@ -85,7 +85,8 @@ def _distribution(axis, scores: pd.DataFrame, limits: Thresholds, name: str) -> 
     axis.set_xlim(-0.6, 9.1)
     axis.set_ylabel("合成风险（越高越可疑）")
     role = "用于判定" if name == PRIMARY else "仅作对照"
-    axis.set_title(f"{NAMES[name]} 的合成风险（{role}，阈值：{limits.risk_origin}）", loc="left", fontsize=11.5)
+    origin = limits.risk_origin if name == PRIMARY or limits.tuned else "初始值，未校准"
+    axis.set_title(f"{NAMES[name]} 的合成风险（{role}，阈值：{origin}）", loc="left", fontsize=11.5)
 
 
 def _error_rates(axis, summary: pd.DataFrame) -> None:
@@ -119,11 +120,12 @@ def _cases(axis, cases: dict[str, pd.Series | None], limits: Thresholds) -> None
     wrong = cases["wrong"]
     missed = wrong is not None and wrong["group"] in SYNTHETIC
     blocks = (
-        (0.93, "声纹通过，防伪拦下了合成语音", cases["caught"], REAL),
-        (0.45, "误判：合成语音被放行" if missed or wrong is None else "误判：真人被当成合成", wrong, FAKE),
+        (0.95, "声纹通过，防伪拦下了合成语音", cases["caught"], REAL),
+        (0.42, "误判：合成语音被放行" if missed or wrong is None else "误判：真人被当成合成", wrong, FAKE),
     )
+    height = 0.11 + 0.085 * (2 + len(GATES))  # 标题加下面几行字
     for top, title, case, color in blocks:
-        axis.plot([0, 0], [top - 0.36, top + 0.03], color=color, linewidth=4, transform=axis.transAxes,
+        axis.plot([0, 0], [top - height, top + 0.03], color=color, linewidth=4, transform=axis.transAxes,
                   solid_capstyle="butt", clip_on=False)
         axis.text(0.03, top, title, fontsize=12, weight="bold", va="top", transform=axis.transAxes)
         if case is None:
