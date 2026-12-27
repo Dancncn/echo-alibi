@@ -24,7 +24,7 @@ _ECHOFAKE = ("EchoFake/EchoFake", "4d8bd5f8458b55770d9cac6b944c7bd016168d3a")
 POOL = TRAIN / "pool"
 NOISE = POOL / "noise.npz"
 MAX_S = 4.5
-SOURCES = ("echofake", "car_speech", "far_live", "far_played", "aishell3", "clones", "decro", "mlaad", "asvspoof2017", "replaydf")
+SOURCES = ("echofake", "car_speech", "far_live", "far_played", "phone_live", "aishell3", "clones", "decro", "mlaad", "asvspoof2017", "replaydf")
 VAL_SHARE = 20  # 每 20 位说话人（或设备、合成工具）留一位只用来验证
 
 

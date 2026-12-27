@@ -58,11 +58,11 @@ def attacks(args) -> None:
 
 
 def train(args) -> None:
-    from .training import calibrate, car_acoustics, car_speech, clones, far_speech, pools, spoof_speech
+    from .training import calibrate, car_acoustics, car_speech, clones, far_speech, phone_speech, pools, spoof_speech
     from .training.train import Plan, train as run
 
-    for prepare in (car_speech.build, car_acoustics.build, spoof_speech.build, far_speech.build, clones.build,
-                    pools.fetch_echofake):
+    for prepare in (car_speech.build, car_acoustics.build, spoof_speech.build, far_speech.build, phone_speech.build,
+                    clones.build, pools.fetch_echofake):
         prepare(log=print)
     pools.build()
     if not args.prepare:

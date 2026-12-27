@@ -4,7 +4,7 @@
 便携音箱：  语音 → 音箱失真和频响 → 车内反射 → 麦克风
 车载音响：  语音 → 失真 → 车载音响到麦克风的实测响应
 音箱频响和车内反射各有一部分用实测响应，其余随机生成。
-之后两边走同样的处理：车内噪声 → 高通 → 降噪 → 压缩编码。
+之后两边走同样的处理：车内噪声 → 高通 → 降噪 → 自动增益 → 压缩编码。
 两边只差“有没有经过音箱”，模型才学不到别的捷径。
 """
 
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import av
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import fftconvolve, sosfilt
 
 from ..audio import TARGET_DBFS, set_level
@@ -66,8 +67,18 @@ def loudspeaker(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def microphone(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """麦克风的频响，比音箱平坦。"""
-    return fftconvolve(wave, _response(_curve(rng, (40, 150), 1, int(rng.integers(1, 5)), 2.0)))
+    """麦克风的频响，比音箱平坦。有些手机会压低高频。"""
+    level = _curve(rng, (40, 150), 1, int(rng.integers(1, 5)), 2.0)
+    if rng.random() < 0.3:
+        level -= 10 * np.log10(1 + (_HZ / between(rng, 3000, 8000)) ** 4)
+    return fftconvolve(wave, _response(level))
+
+
+def auto_gain(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """手机常见的自动增益：小声抬高，停顿处的底噪也跟着变大。真人和回放都会遇到，不能让模型把它当成音箱的特征。"""
+    level = 10 * np.log10(uniform_filter1d(np.square(wave), SAMPLE_RATE // 20) + 1e-10)
+    lift = np.clip((np.percentile(level, 90) - level) * rng.uniform(0.2, 0.7), 0, rng.uniform(6, 18))
+    return wave * 10 ** (uniform_filter1d(lift, int(rng.uniform(0.05, 0.4) * SAMPLE_RATE)) / 20)
 
 
 def room(wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -164,6 +175,8 @@ class Scene:
             keep = rng.uniform(0, 0.3) if rng.random() < 0.4 else 0.0  # 有些前端会保留一点原声
             wave = (1 - keep) * cleaned + keep * set_level(wave, TARGET_DBFS)
         wave = wave[LEAD: LEAD + size]
+        if rng.random() < 0.3:
+            wave = auto_gain(wave, rng)
         if rng.random() < 0.2:
             name = list(CODECS)[rng.integers(len(CODECS))]
             wave = codec(set_level(wave, TARGET_DBFS), name, int(between(rng, *CODECS[name][1:])))

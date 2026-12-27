@@ -51,6 +51,15 @@ def test_far_recordings_get_no_extra_reflections(scene, monkeypatch):
     scene(make_speech(silence=0), np.random.default_rng(0), play=False, far=True)
 
 
+def test_auto_gain_lifts_quiet_parts_only():
+    loud, quiet = np.full(RATE, 0.1), np.full(RATE, 0.01)
+    lifted = augment.auto_gain(np.concatenate([loud, quiet]) * np.sin(np.arange(2 * RATE)), np.random.default_rng(0))
+    level = lambda part: rms_dbfs(part[RATE // 4: -RATE // 4])  # noqa: E731
+    before = level(quiet * np.sin(np.arange(RATE)))
+    assert level(lifted[:RATE]) == pytest.approx(level(loud * np.sin(np.arange(RATE))), abs=0.5)
+    assert level(lifted[RATE:]) > before + 3
+
+
 @pytest.mark.parametrize("name", CODECS)
 def test_codec_keeps_speech_aligned(name):
     speech = make_speech(silence=0.2)

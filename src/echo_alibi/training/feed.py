@@ -23,12 +23,13 @@ DENOISERS = ("wiener", "gtcrn", "dpdfnet", "webrtc")  # DTLN 和 MetricGAN+ 留�
 # (每批的份数, 来源, 合成, 经过音箱, 是否由程序模拟音箱)
 MIX = (
     # 真人开口
-    (7, "echofake", 0, 0, False), (4, "decro", 0, 0, False), (7, "aishell3", 0, 0, False), (8, "car_far", 0, 0, False),
-    (4, "car_near", 0, 0, False), (5, "asvspoof2017", 0, 0, False), (10, "far_live", 0, 0, False),
+    (6, "echofake", 0, 0, False), (4, "decro", 0, 0, False), (6, "aishell3", 0, 0, False), (8, "car_far", 0, 0, False),
+    (4, "car_near", 0, 0, False), (4, "asvspoof2017", 0, 0, False), (8, "far_live", 0, 0, False),
+    (10, "phone_live", 0, 0, False),
     # 真人录音经音箱：真实重录，再加程序模拟
     (5, "echofake", 0, 1, False), (6, "asvspoof2017", 0, 1, False), (3, "replaydf", 0, 1, False), (4, "far_played", 0, 1, False),
     (3, "echofake", 0, 0, True), (3, "aishell3", 0, 0, True), (2, "decro", 0, 0, True), (2, "car_near", 0, 0, True),
-    (2, "far_live", 0, 0, True),
+    (2, "far_live", 0, 0, True), (3, "phone_live", 0, 0, True),
     # 合成语音直接送入
     (6, "echofake", 1, 0, False), (5, "decro", 1, 0, False), (6, "mlaad", 1, 0, False), (9, "clones", 1, 0, False),
     # 合成语音经音箱
@@ -43,8 +44,7 @@ class Recipe:
 
     split: str = "train"
     batch: int = 32
-    shortest_s: float = 1.0
-    longest_s: float = 3.4
+    lengths_s: tuple[float, float, float] = (1.0, 1.8, 3.4)  # 一半的批次在前两者之间，接近口令；另一半更长
     seed: int = 0
 
 
@@ -75,7 +75,8 @@ class Maker:
         """返回 (语音, 是否合成, 是否经过音箱)。同一批的语音切成同样长度。"""
         recipe = self.recipe
         rng = np.random.default_rng((recipe.seed, number, recipe.split == "val"))
-        size = int(rng.uniform(recipe.shortest_s, recipe.longest_s) * SAMPLE_RATE)
+        shortest, command, longest = recipe.lengths_s
+        size = int((rng.uniform(shortest, command) if rng.random() < 0.5 else rng.uniform(command, longest)) * SAMPLE_RATE)
         waves, synthetic, played = [], [], []
         for index in rng.choice(len(self.choices), recipe.batch, p=self.shares):
             groups, fake, play, simulate = self.choices[index]
