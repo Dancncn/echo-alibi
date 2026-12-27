@@ -46,6 +46,12 @@ DETECTION: tuple[ModelFile, ...] = (
     ),
 )
 
+# 微调的起点：和上面的 Spectra-AASIST 是同一个模型，PyTorch 格式
+TRAINING: tuple[ModelFile, ...] = (
+    ModelFile("spectra-torch", *_SPECTRA, "model.safetensors", "candidates/spectra-torch/model.safetensors",
+              "2e2727a7397f78d28b0a2a2b8ee031ff08143b9c431ea7f06fc29a808b0180db"),
+)
+
 # 用来核对推理代码的公开分数和标签
 REFERENCE: tuple[ModelFile, ...] = (
     ModelFile("reference", *_SPECTRA, _CFAD_SCORES, "reference/cfad_scores_spectra-aasist.txt"),

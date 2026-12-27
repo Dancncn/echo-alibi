@@ -16,13 +16,13 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
-from ..config import MODELS
 from ..metrics import eer
+from ..models import TRAINING
 from .feed import DENOISERS, MIX, Recipe, batches
 from .network import TwoHeads, from_spectra, load, risk
 from .pools import TRAIN
 
-START = MODELS / "candidates" / "spectra-torch" / "model.safetensors"
+START = TRAINING[0].path
 RUNS = TRAIN / "runs"
 
 

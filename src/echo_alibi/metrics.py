@@ -1,4 +1,4 @@
-"""等错误率、比例和它们的 95% 区间。约定：分数越高越属于正类。"""
+"""等错误率、AUC、比例和区间。约定：分数越高越属于正类。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.stats import rankdata
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,13 @@ def eer(negative: np.ndarray, positive: np.ndarray) -> tuple[float, float]:
     gap = np.where(valid, np.abs(miss - false_alarm), np.inf)
     best = int(np.argmin(gap))
     return float((miss[best] + false_alarm[best]) / 2), float(cuts[best])
+
+
+def auc(negative: np.ndarray, positive: np.ndarray) -> float:
+    """两组各随便挑一条，正类得分更高的概率。1 是完全分开，0.5 等于瞎猜。"""
+    ranks = rankdata(np.concatenate([negative, positive]))
+    wins = ranks[len(negative):].sum() - len(positive) * (len(positive) + 1) / 2
+    return float(wins / (len(negative) * len(positive)))
 
 
 def separation(negative, positive, rounds: int = 1000, seed: int = 0) -> Separation:

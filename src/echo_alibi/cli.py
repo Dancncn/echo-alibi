@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -58,9 +59,11 @@ def attacks(args) -> None:
 
 
 def train(args) -> None:
+    from . import models
     from .training import calibrate, car_acoustics, car_speech, clones, far_speech, phone_speech, pools, spoof_speech
     from .training.train import Plan, train as run
 
+    models.fetch(models.TRAINING)
     for prepare in (car_speech.build, car_acoustics.build, spoof_speech.build, far_speech.build, phone_speech.build,
                     clones.build, pools.fetch_echofake):
         prepare(log=print)
@@ -72,7 +75,21 @@ def train(args) -> None:
 def trial(args) -> None:
     from .training.trial import run
 
-    print(run(Store(args.data), OUTPUTS / "trial").to_string(index=False))
+    result, apart = run(Store(args.data), OUTPUTS / "trial")
+    print(result.to_string(index=False))
+    print("\n和阈值无关的分数。等错误率越低越好，50% 等于瞎猜；AUC 满分是 1，0.5 等于瞎猜")
+    print(apart.to_string(index=False, formatters={name: "{:.3f}".format if "AUC" in name else "{:.1%}".format
+                                                   for name in apart.columns[3:]}))
+
+
+def speed(args) -> None:
+    if args.cpu:
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # 必须在加载 torch 之前
+    from .speed import run
+
+    table, device = run(threads=args.threads)
+    print(f"{device}\n耗时，毫秒：")
+    print(table.to_string(index=False, float_format=lambda value: f"{value:.0f}"))
 
 
 def devices(_args) -> None:
@@ -182,6 +199,9 @@ def main(argv: list[str] | None = None) -> None:
     item.add_argument("--steps", type=int, default=9000)
     item.add_argument("--name", default="robust", help="这一轮的名字，结果存在 models/train/runs 下")
     command("trial", trial, "在没参与训练的语音上，比较改造前后的防伪效果")
+    item = command("speed", speed, "量一次判断要花多久、占多少显存")
+    item.add_argument("--cpu", action="store_true", help="不用显卡")
+    item.add_argument("--threads", type=int, default=0, help="处理器线程数，默认由 PyTorch 决定")
     command("devices", devices, "列出麦克风和扬声器")
 
     groups = ["enroll", "ref", *GROUPS]

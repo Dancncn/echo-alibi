@@ -209,7 +209,7 @@ SCENES = (
     ("合成语音，陌生音箱真实重录（ReplayDF）", "ReplayDF", 1, 1, ("文件",)),
     ("合成语音，陌生音箱真实重录（EchoFake）", "EchoFake 开放集", 1, 1, ("文件",)),
     ("陌生工具的合成语音（EchoFake）", "EchoFake 开放集", 1, 0, ("文件",)),
-    ("陌生工具的克隆（J-SpAW）", "J-SpAW", 1, 0, ("文件",)),
+    ("陌生工具的克隆和合成（J-SpAW）", "J-SpAW", 1, 0, ("文件",)),
     ("偷录真人再播放（ASVspoof 2017）", "ASVspoof 2017", 0, 1, ("文件",)),
     ("偷录真人再播放（EchoFake）", "EchoFake 开放集", 0, 1, ("文件",)),
     ("偷录真人再播放（J-SpAW）", "J-SpAW", 0, 1, ("文件",)),
@@ -221,8 +221,42 @@ SCENES = (
 )
 
 
-def run(store: Store, out: Path, log=print) -> pd.DataFrame:
-    """在同一批语音上比较改造前（Spectra-AASIST）和改造后（合成检测 + 回放检测），返回总表。"""
+@dataclass(frozen=True)
+class Contrast:
+    """同一来源、同样处理的真人和攻击，看分数能分多开。这和阈值定在哪里无关。"""
+
+    title: str
+    case: str
+    synthetic: int  # 攻击是不是合成的
+    played: int  # 攻击有没有经过音箱
+    attack: tuple[str, ...] = ("文件",)
+    normal: tuple[str, ...] = ("文件",)
+    both_played: bool = False  # 真人那组也经过音箱，这时只看合成检测
+
+
+_NOISY, _PLAYED_NOISY = ("车内噪声",), ("音箱 + 车内噪声",)
+_CLEANED = tuple("车内噪声" + tail for tail in _DENOISED)
+_PLAYED_CLEANED = tuple("音箱 + 车内噪声" + tail for tail in _DENOISED)
+CONTRASTS = (
+    Contrast("合成语音直接送入（CFAD）", "CFAD", 1, 0),
+    Contrast("合成语音直接送入，陌生工具（EchoFake）", "EchoFake 开放集", 1, 0),
+    Contrast("克隆和合成直接送入，陌生工具（J-SpAW）", "J-SpAW", 1, 0),
+    Contrast("合成语音 + 车内噪声（CFAD）", "CFAD", 1, 0, _NOISY, _NOISY),
+    Contrast("合成语音 + 车内噪声 + 降噪（CFAD）", "CFAD", 1, 0, _CLEANED, _CLEANED),
+    Contrast("合成语音经真实音箱（EchoFake）", "EchoFake 开放集", 1, 1),
+    Contrast("合成语音经音箱 + 车内噪声（CFAD）", "CFAD", 1, 1, _PLAYED_NOISY, _NOISY),
+    Contrast("合成语音经音箱 + 车内噪声 + 降噪（CFAD）", "CFAD", 1, 1, _PLAYED_CLEANED, _CLEANED),
+    Contrast("合成语音，真车响应，便携音箱（CFAD）", "CFAD", 1, 1, ("真车响应，便携音箱",), ("真车响应，人开口",)),
+    Contrast("合成语音，真车响应，车载音响（CFAD）", "CFAD", 1, 1, ("真车响应，车载音响",), ("真车响应，人开口",)),
+    Contrast("偷录真人再播放（ASVspoof 2017）", "ASVspoof 2017", 0, 1),
+    Contrast("偷录真人再播放（EchoFake）", "EchoFake 开放集", 0, 1),
+    Contrast("偷录真人再播放（J-SpAW）", "J-SpAW", 0, 1),
+    Contrast("真人和合成都经过音箱，只看合成检测（ReplayDF）", "ReplayDF", 1, 1, both_played=True),
+)
+
+
+def run(store: Store, out: Path, log=print) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """在同一批语音上比较改造前（Spectra-AASIST）和改造后（合成检测 + 回放检测），返回总表和对照表。"""
     table = build(store, log=log)
     heard = (table["rejected"] == "").to_numpy()
     clips = waves(table[heard])
@@ -232,14 +266,19 @@ def run(store: Store, out: Path, log=print) -> pd.DataFrame:
     log("改造后的模型打分")
     table.loc[heard, list(AFTER)] = by_length(clips, Robust().batch)
     limits = Thresholds()
-    after = {name: limits.risk[name] for name in AFTER}
+    return save(table.drop(columns="data"), {name: limits.risk[name] for name in AFTER},
+                {name: limits.block[name] for name in AFTER}, out)
+
+
+def save(table: pd.DataFrame, after: dict[str, float], block: dict[str, float],
+         out: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """汇总已经打好的分数，写出四个 CSV。"""
     detail = summarise(table, BEFORE).merge(summarise(table, after), on=["场景", "条件"], suffixes=("，改造前", "，改造后"))
-    result = headline(table, after, {name: limits.block[name] for name in AFTER})
+    result, apart = headline(table, after, block), contrast(table, after)
     out.mkdir(parents=True, exist_ok=True)
-    table.drop(columns="data").to_csv(out / "trial_scores.csv", index=False, encoding="utf-8-sig")
-    detail.to_csv(out / "trial_detail.csv", index=False, encoding="utf-8-sig")
-    result.to_csv(out / "trial_summary.csv", index=False, encoding="utf-8-sig")
-    return result
+    for name, content in (("scores", table), ("detail", detail), ("summary", result), ("metrics", apart)):
+        content.to_csv(out / f"trial_{name}.csv", index=False, encoding="utf-8-sig")
+    return result, apart
 
 
 def headline(table: pd.DataFrame, after: dict[str, float], block: dict[str, float]) -> pd.DataFrame:
@@ -254,6 +293,28 @@ def headline(table: pd.DataFrame, after: dict[str, float], block: dict[str, floa
                   & heard["condition"].isin(conditions))
         rate = lambda hits: str(Rate(int(hits[chosen].sum()), int(chosen.sum())))  # noqa: E731
         rows.append({"场景": title, "改造前没放行": rate(before), "改造后没放行": rate(stopped), "其中直接拦下": rate(blocked)})
+    return pd.DataFrame(rows)
+
+
+def contrast(table: pd.DataFrame, after: dict[str, float]) -> pd.DataFrame:
+    """每组对照一行：改造前后的等错误率和 AUC。综合风险是各项风险超出自己阈值最多的一项。"""
+    from ..metrics import auc, eer, separation
+
+    heard, rows = table[table["rejected"] == ""], []
+    over = lambda limits: pd.concat([heard[name] - limit for name, limit in limits.items()], axis=1).max(axis=1)  # noqa: E731
+    before, combined = over(BEFORE), over(after)
+    for item in CONTRASTS:
+        pick = lambda synthetic, played, conditions: ((heard["case"] == item.case) & (heard["synthetic"] == synthetic)  # noqa: E731
+                                                      & (heard["played"] == played) & heard["condition"].isin(conditions))
+        normal, attack = pick(0, int(item.both_played), item.normal), pick(item.synthetic, item.played, item.attack)
+        if not normal.any() or not attack.any():
+            continue
+        now = heard["robust"] if item.both_played else combined
+        found = separation(now[normal], now[attack])
+        rows.append({"对照": item.title, "真人": int(normal.sum()), "攻击": int(attack.sum()),
+                     "改造前等错误率": eer(before[normal], before[attack])[0], "改造后等错误率": found.eer,
+                     "区间下限": found.low, "区间上限": found.high,
+                     "改造前AUC": auc(before[normal], before[attack]), "改造后AUC": auc(now[normal], now[attack])})
     return pd.DataFrame(rows)
 
 

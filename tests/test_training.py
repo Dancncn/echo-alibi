@@ -98,6 +98,18 @@ def test_headline_separates_confirmation_from_blocking():
     known = {item.title for group in (trial.DIRECT, trial.PLAYED, trial.SPOKEN_IN_CAR, trial.PLAYED_IN_CAR, trial.IN_CAR)
              for item in group}
     assert {name for *_, names in trial.SCENES for name in names} <= known
+    assert {name for item in trial.CONTRASTS for name in item.attack + item.normal} <= known
+
+
+def test_contrast_uses_whichever_risk_is_higher_and_skips_missing_groups():
+    row = {"case": "CFAD", "condition": "文件", "played": 0, "rejected": "", "spectra-aasist": 0.0}
+    table = pd.DataFrame([row | {"synthetic": synthetic, "robust": fake, "replay": play} for synthetic, fake, play in
+                          ((0, 0.0, 0.0), (0, 0.1, 0.0), (1, 5.0, 0.0), (1, 0.0, 5.0))])
+    apart = trial.contrast(table, {"robust": 1.0, "replay": 1.0})
+    assert apart["对照"].tolist() == ["合成语音直接送入（CFAD）"]
+    found = apart.iloc[0]
+    assert (found["真人"], found["攻击"], found["改造后等错误率"], found["改造后AUC"]) == (2, 2, 0, 1)
+    assert found["改造前AUC"] == 0.5
 
 
 def test_groups_balance_synthesis_tools_and_devices():
