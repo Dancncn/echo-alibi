@@ -160,7 +160,7 @@ class Head(nn.Module):
 
 
 class TwoHeads(nn.Module):
-    """合成判断看编码器的最后一层；回放判断自己学习各层的权重，因为播放痕迹更多留在中间层。"""
+    """合成判断看编码器的最后一层；回放判断自己学习各层的权重，训练后主要用第 4 到 6 层。"""
 
     def __init__(self) -> None:
         super().__init__()
