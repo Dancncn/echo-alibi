@@ -139,7 +139,8 @@ class Scene:
     noise: Sequence[np.ndarray]
     denoisers: Sequence[Callable[[np.ndarray], np.ndarray]]
 
-    def __call__(self, wave: np.ndarray, rng: np.random.Generator, play: bool, far: bool = False) -> np.ndarray:
+    def __call__(self, wave: np.ndarray, rng: np.random.Generator, play: bool, far: bool = False,
+                 mode: str = "random") -> np.ndarray:
         """play 表示让语音先经过音箱。far 表示原件本身就是远场录音，不再叠加车内反射。"""
         size = wave.size
         if play:
@@ -153,24 +154,29 @@ class Scene:
             wave = self._cabin(wave, rng)
         if rng.random() < 0.5:
             wave = microphone(wave, rng)
-        return self.pick_up(wave[:size], rng)
+        return self.pick_up(wave[:size], rng, mode)
 
     def _cabin(self, wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         kind = rng.random()
         if len(self.mouths) and kind < 0.45:
             return _through(wave, self.mouths, rng)
         return room(wave, rng) if kind < 0.75 else wave
-    def pick_up(self, wave: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    def pick_up(self, wave: np.ndarray, rng: np.random.Generator, mode: str = "random") -> np.ndarray:
         """叠加环境声，再走车机的前端处理。"""
         size, wave = wave.size, np.pad(set_level(wave, TARGET_DBFS), LEAD).astype(np.float64)
-        in_car = len(self.noise) > 0 and rng.random() < 0.65
+        if mode == "noisy":
+            in_car = len(self.noise) > 0
+        elif mode == "clean":
+            in_car = False
+        else:
+            in_car = len(self.noise) > 0 and rng.random() < 0.65
         if in_car:
             wave += self._noise(wave, size, rng, rng.uniform(0, 30))
         elif rng.random() < 0.7:
             wave += _hiss(wave, size, rng, rng.uniform(15, 50))
         if rng.random() < (0.8 if in_car else 0.2):
             wave = sosfilt(_HIGHPASS, wave)
-        if len(self.denoisers) and rng.random() < (0.65 if in_car else 0.25):
+        if len(self.denoisers) and (mode == "noisy" or rng.random() < (0.65 if in_car else 0.25)):
             cleaned = self.denoisers[rng.integers(len(self.denoisers))](set_level(wave, TARGET_DBFS))
             keep = rng.uniform(0, 0.3) if rng.random() < 0.4 else 0.0  # 有些前端会保留一点原声
             wave = (1 - keep) * cleaned + keep * set_level(wave, TARGET_DBFS)

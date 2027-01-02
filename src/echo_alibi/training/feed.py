@@ -46,6 +46,7 @@ class Recipe:
     batch: int = 32
     lengths_s: tuple[float, float, float] = (1.0, 1.8, 3.4)  # 一半的批次在前两者之间，接近口令；另一半更长
     seed: int = 0
+    condition: str = "random"  # random、clean 或 noisy，用于固定验证条件
 
 
 class Maker:
@@ -85,7 +86,8 @@ class Maker:
             if wave.size > size:
                 start = int(rng.integers(wave.size - size))
                 wave = wave[start: start + size]
-            wave = self.scene(wave, rng, simulate, far=row in self.far or bool(play and not simulate))
+            wave = self.scene(wave, rng, simulate, far=row in self.far or bool(play and not simulate),
+                              mode=recipe.condition)
             waves.append(np.resize(wave, size))
             synthetic.append(fake)
             played.append(play)

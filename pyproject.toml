@@ -16,6 +16,8 @@ dependencies = [
   "torchaudio==2.11.0",
   "speechbrain==1.1.2",
   "onnxruntime-gpu==1.23.2",  # 更新的版本要求 CUDA 13，本机驱动只到 12.9
+  "onnx==1.17.0",
+  "qai-hub==0.61.0",
   "gradio==6.34.0",
   "huggingface_hub==2.8.0",
   "sounddevice==0.5.6",

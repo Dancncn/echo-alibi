@@ -72,6 +72,73 @@ def train(args) -> None:
         calibrate.install(run(Plan(name=args.name, steps=args.steps)) / f"step{args.steps}.pt")
 
 
+def train_lite(args) -> None:
+    from .training.lite_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, width=args.width, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher, distill_weight=args.distill_weight))
+
+
+def eval_lite(args) -> None:
+    from .training.lite_train import evaluate
+
+    evaluate(args.checkpoint, args.width, args.count, args.batch, args.workers)
+
+
+def train_v2(args) -> None:
+    from .training.v2_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, width=args.width, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher, logit_weight=args.logit_weight,
+             feature_weight=args.feature_weight))
+
+
+def eval_v2(args) -> None:
+    from .training.v2_train import evaluate
+
+    evaluate(args.checkpoint, args.width, args.count, args.batch, args.workers)
+
+
+def train_quality(args) -> None:
+    from .training.truncated_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, layers=args.layers, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher, distill_weight=args.distill_weight))
+
+
+def train_v3(args) -> None:
+    from .training.v3_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, width=args.width, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher))
+
+
+def train_pretrained(args) -> None:
+    from .training.pretrained_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, layers=args.layers, train_last_layers=args.train_last_layers,
+             batch=args.batch, workers=args.workers, check_every=args.check_every, teacher=args.teacher,
+             distill_weight=args.distill_weight, start=args.start, learning_rate=args.learning_rate))
+
+
+def train_compress(args) -> None:
+    from .training.compress_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, source_layers=args.source_layers, target_layers=args.target_layers,
+             train_last_layers=args.train_last_layers, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher, distill_weight=args.distill_weight))
+
+
+def train_width(args) -> None:
+    from .training.width_train import Plan, train as run
+
+    run(Plan(name=args.name, steps=args.steps, width=args.width, layers=args.layers, preset=args.preset,
+             train_last_layers=args.train_last_layers, batch=args.batch, workers=args.workers,
+             check_every=args.check_every, teacher=args.teacher, learning_rate=args.learning_rate,
+             logit_distill_weight=args.logit_distill_weight,
+             feature_distill_weight=args.feature_distill_weight))
+
+
 def trial(args) -> None:
     from .training.trial import run
 
@@ -198,6 +265,94 @@ def main(argv: list[str] | None = None) -> None:
     item.add_argument("--prepare", action="store_true", help="只准备数据，不训练")
     item.add_argument("--steps", type=int, default=9000)
     item.add_argument("--name", default="robust", help="这一轮的名字，结果存在 models/train/runs 下")
+    item = command("train-lite", train_lite, "训练端侧轻量双头模型")
+    item.add_argument("--steps", type=int, default=1000)
+    item.add_argument("--name", default="lite-smoke")
+    item.add_argument("--width", type=int, default=192)
+    item.add_argument("--batch", type=int, default=32)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=200)
+    item.add_argument("--teacher", default="", help="教师模型权重路径，用于分数蒸馏")
+    item.add_argument("--distill-weight", type=float, default=0.25)
+    item = command("train-quality", train_quality, "训练保留教师中间层的质量优先模型")
+    item.add_argument("--steps", type=int, default=2000)
+    item.add_argument("--name", default="xlsr8-quality")
+    item.add_argument("--layers", type=int, default=8)
+    item.add_argument("--batch", type=int, default=16)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=250)
+    item.add_argument("--teacher", default="models/train/runs/third/step6000.pt")
+    item.add_argument("--distill-weight", type=float, default=0.15)
+    item = command("train-pretrained", train_pretrained, "训练预训练 XLS-R 截断学生模型")
+    item.add_argument("--steps", type=int, default=3000)
+    item.add_argument("--name", default="xlsr16-head")
+    item.add_argument("--layers", type=int, default=16)
+    item.add_argument("--train-last-layers", type=int, default=4)
+    item.add_argument("--batch", type=int, default=4)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=250)
+    item.add_argument("--teacher", default="models/train/runs/third/step6000.pt")
+    item.add_argument("--distill-weight", type=float, default=0.10)
+    item.add_argument("--start", default="")
+    item.add_argument("--learning-rate", type=float, default=1e-4)
+    item.add_argument("--condition", default="random", choices=["random", "clean", "noisy"])
+    item = command("train-compress", train_compress, "压缩质量学生模型")
+    item.add_argument("--steps", type=int, default=1500)
+    item.add_argument("--name", default="xlsr8-compress")
+    item.add_argument("--source-layers", type=int, default=16)
+    item.add_argument("--target-layers", type=int, default=8)
+    item.add_argument("--train-last-layers", type=int, default=4)
+    item.add_argument("--batch", type=int, default=2)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=250)
+    item.add_argument("--teacher", default="models/train/pretrained_runs/xlsr16-noise-finetune/step2000.pt")
+    item.add_argument("--distill-weight", type=float, default=0.15)
+    item = command("train-width", train_width, "训练同时压缩层数和隐藏宽度的质量学生")
+    item.add_argument("--steps", type=int, default=2000)
+    item.add_argument("--name", default="base12x768-quality")
+    item.add_argument("--width", type=int, default=768)
+    item.add_argument("--layers", type=int, default=12)
+    item.add_argument("--preset", choices=["wav2vec2_base", "xlsr_prefix"], default="wav2vec2_base",
+                      help="wav2vec2-base 预训练编码器，或裁剪 XLS-R 通道")
+    item.add_argument("--train-last-layers", type=int, default=0,
+                      help="0 为全量微调；非 0 时只训练末端 Transformer 层")
+    item.add_argument("--batch", type=int, default=2)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=250)
+    item.add_argument("--teacher", default="models/train/pretrained_runs/xlsr16-noise-finetune/step2000.pt")
+    item.add_argument("--learning-rate", type=float, default=1e-5)
+    item.add_argument("--logit-distill-weight", type=float, default=0.15)
+    item.add_argument("--feature-distill-weight", type=float, default=0.05)
+    item = command("train-v3", train_v3, "训练合成和回放任务分支学生模型")
+    item.add_argument("--steps", type=int, default=3000)
+    item.add_argument("--name", default="standard-v3")
+    item.add_argument("--width", type=int, default=512)
+    item.add_argument("--batch", type=int, default=8)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=250)
+    item.add_argument("--teacher", default="models/train/runs/third/step6000.pt")
+    item = command("train-v2", train_v2, "训练波形和频谱双分支 Standard v2")
+    item.add_argument("--steps", type=int, default=1000)
+    item.add_argument("--name", default="standard-v2-smoke")
+    item.add_argument("--width", type=int, default=320)
+    item.add_argument("--batch", type=int, default=16)
+    item.add_argument("--workers", type=int, default=6)
+    item.add_argument("--check-every", type=int, default=200)
+    item.add_argument("--teacher", default="models/train/runs/third/step6000.pt")
+    item.add_argument("--logit-weight", type=float, default=0.35)
+    item.add_argument("--feature-weight", type=float, default=0.35)
+    item = command("eval-v2", eval_v2, "评估 Standard v2")
+    item.add_argument("checkpoint", type=Path)
+    item.add_argument("--width", type=int, default=320)
+    item.add_argument("--count", type=int, default=40)
+    item.add_argument("--batch", type=int, default=16)
+    item.add_argument("--workers", type=int, default=6)
+    item = command("eval-lite", eval_lite, "用更大的验证集评估端侧轻量模型")
+    item.add_argument("checkpoint", type=Path)
+    item.add_argument("--width", type=int, default=192)
+    item.add_argument("--count", type=int, default=40)
+    item.add_argument("--batch", type=int, default=32)
+    item.add_argument("--workers", type=int, default=6)
     command("trial", trial, "在没参与训练的语音上，比较改造前后的防伪效果")
     item = command("speed", speed, "量一次判断要花多久、占多少显存")
     item.add_argument("--cpu", action="store_true", help="不用显卡")

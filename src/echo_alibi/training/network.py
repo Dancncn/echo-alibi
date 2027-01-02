@@ -173,20 +173,30 @@ class TwoHeads(nn.Module):
 
     def forward(self, wave: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """wave 是 (条数, 采样点) 的 16 kHz 语音。返回两组 (可疑, 正常) 得分。"""
+        fake, play, *_ = self.forward_with_features(wave)
+        return fake, play
+
+    def forward_with_features(self, wave: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """返回输出以及最后层、混合层和中间层的池化特征，供学生模型蒸馏。"""
         wave = torch.cat([wave[:, :1], wave[:, 1:] - PREEMPHASIS * wave[:, :-1]], dim=1)
         x, _ = self.encoder.feature_extractor(wave, None)
         stack = self.encoder.encoder.transformer
         x = stack._preprocess(self.encoder.encoder.feature_projection(x))
         mixed, weights = 0.0, torch.softmax(self.layer_weights, dim=0)
+        middle = []
         for index, layer in enumerate(stack.layers):
             if self.save_memory and self.training:
                 x = checkpoint(lambda value, block=layer: block(value)[0], x, use_reentrant=False)
             else:
                 x = layer(x)[0]
             mixed = mixed + weights[index] * x
+            if index in (3, 4, 5):
+                middle.append(x)
         last = stack.layer_norm(x)
         with torch.autocast(wave.device.type, enabled=False):
-            return self.synthetic(last.float()), self.played(F.layer_norm(mixed.float(), (WIDTH,)))
+            last, mixed = last.float(), F.layer_norm(mixed.float(), (WIDTH,))
+            middle = torch.stack([value.float().mean(1) for value in middle]).mean(0)
+            return (self.synthetic(last), self.played(mixed), last.mean(1), mixed.mean(1), middle)
 
 
 def risk(logits: torch.Tensor) -> torch.Tensor:
